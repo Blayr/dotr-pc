@@ -10,6 +10,9 @@ seed 18: duel end: winner side 0, reason 0, turns 7, lp 4000 0, frames 23775, ha
 # Speed: the game thread's own CPU time per duel field (bot duel "cpu:" line), recorded 18 Oct 2026 21:2x from main
 # 3baa3dc + the speed check; remade 19 Oct from 7d540f2, 11-13% lower after BUG-8 (headless, no drawing: guards game-logic speed; renderer speed is the picture step's).
 # The gate fails a seed above 1.5x of these.
-cpu seed 2: 2761 us per field
-cpu seed 17: 2293 us per field
-cpu seed 18: 2795 us per field
+# Remade 28 Nov 2026 on another PC (native-modules fork, build of 89a45a3 at decomp 32a9475b): the same duel results,
+# game thread 1.29-1.31x the maintainers' numbers on this slower machine (two gate runs, within 1%; the higher kept).
+# The maintainers' numbers were: seed 2 2761, seed 17 2293, seed 18 2795.
+cpu seed 2: 3594 us per field
+cpu seed 17: 3006 us per field
+cpu seed 18: 3640 us per field
