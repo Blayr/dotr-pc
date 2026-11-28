@@ -203,12 +203,15 @@ static int watch_exception(EXCEPTION_POINTERS *e)
     return 0;
 }
 
+int boardwatch_exception(EXCEPTION_POINTERS *e);
+
 static LONG CALLBACK veh(EXCEPTION_POINTERS *e)
 {
     DWORD code = e->ExceptionRecord->ExceptionCode;
     CONTEXT *c = e->ContextRecord;
     const uint8_t *ip = (const uint8_t *)c->Eip;
     if (low_memory_access(e)) return EXCEPTION_CONTINUE_EXECUTION;
+    if (boardwatch_exception(e)) return EXCEPTION_CONTINUE_EXECUTION;   /* runtime/boardwatch.c: BUG-2 */
     if (watch_exception(e)) return EXCEPTION_CONTINUE_EXECUTION;
     if (code == EXCEPTION_INT_DIVIDE_BY_ZERO || code == EXCEPTION_INT_OVERFLOW) {
         int pre = 0;

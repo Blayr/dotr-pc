@@ -211,6 +211,7 @@ extern double gfx_t_gs_wait;                                     /* gfx/gs_threa
 extern volatile unsigned vu1_interp_runs;                         /* gfx/vu1x/vu1x_glue.h */
 void report_prune(const char *folder, const char *pattern, int keep, int dirs);
 void prof_field(double wall_ms);                    /* runtime/prof.c */
+void boardwatch_field(int mode);                    /* runtime/boardwatch.c */
 static FILE *g_perf;
 static void perf_field(unsigned long long cpu_us, double wall_s, int mode, int turn)
 {
@@ -283,6 +284,7 @@ void report_vblank(void)
     double wall = rt_seconds();
     int m = game_mode(), turn = U8(DUEL + 0xD53);
     if (g_wall_last > 0) prof_field((wall - g_wall_last) * 1000.0);   /* runtime/prof.c: DOTR_PROFILE=1 */
+    boardwatch_field(m);                                              /* runtime/boardwatch.c: BUG-2 */
     if (g_wall_last > 0)
         report_record("field: game thread %llu.%llu ms, %u ms wall", (cpu - g_cpu_last) / 1000, (cpu - g_cpu_last) / 100 % 10,
                       (unsigned)((wall - g_wall_last) * 1000.0));
@@ -512,6 +514,12 @@ static void on_f12(void) { manual("F12", "F12 pressed"); }
 void report_stick(void) { manual("stick", "The right stick pushed left"); }
 
 /* runtime/crash.c: on the crashing thread; the call path lines are in the recorder already */
+/* runtime/boardwatch.c: a report of something the game did wrong, from the game thread at a vblank */
+void report_event(const char *kind, const char *why, const char *callpath)
+{
+    report_make(kind, why, callpath, 1, 1);
+}
+
 void report_crash(const char *callpath, int on_game_thread)
 {
     report_make("crash", "The game crashed", callpath, on_game_thread, 2);
