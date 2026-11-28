@@ -762,6 +762,7 @@ static unsigned int run_begin(runst *st)
 
 /* DOTR_VU1_STATS=<fields>: every that many fields, the VU1 programs run, instruction pairs executed and cycles */
 static u64 st_runs, st_pairs, st_cycles;
+u64 vu1_total_pairs, vu1_total_runs;   /* never reset: gfxreplay's per-frame counts */
 void vu1_stats_field(void)
 {
     static int every = -1;
@@ -776,6 +777,7 @@ void vu1_stats_field(void)
 static void run_end(const runst *st, unsigned int csr)
 {
     st_runs++; st_pairs += (u32)st->guard; st_cycles += (u32)(st->cycle - st->start);
+    vu1_total_runs++; vu1_total_pairs += (u32)st->guard;
     flags_update_all();   /* let pending results land */
     vu1.cycles += (u32)(st->cycle - st->start);
     vu1.tpc = st->pc;
@@ -839,7 +841,13 @@ static void run_interp(void)
 
 #include "vu1x/vu1x_glue.h"
 
-void vu1_run(u32 start_pc) { vu1.tpc = start_pc & 0x7FF; vu1x_run(); }
+void vu1_run(u32 start_pc)
+{
+    double t0 = gfx_ms_now();
+    vu1.tpc = start_pc & 0x7FF;
+    vu1x_run();
+    gfx_t_vu1 += gfx_ms_now() - t0;
+}
 void vu1_continue(void) { vu1x_run(); }
 
 /* ---- disassembler ---------------------------------------------------------------------------------- */

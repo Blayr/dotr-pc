@@ -87,7 +87,7 @@ add_test(NAME gfx_tests COMMAND gfx_tests)
 # Headless capture replay: gfxreplay <capture.gcap> <out.bmp> [reference.bmp]
 add_executable(gfxreplay tools/gfxreplay.c tests/hw_stub.c)
 target_link_libraries(gfxreplay gfx winmm)
-target_link_options(gfxreplay PRIVATE /MAP)
+target_link_options(gfxreplay PRIVATE /MAP /DEBUG)   # /DEBUG: gfxreplay.pdb, to name profiles by source line
 
 # VU0 maths: generated at build time by vu0/gen_vu0.py from the pinned decomp copy lane P keeps in gen/decomp
 # (it needs asm/matchings/main_027,028,057,058,059, or render/ and sdk/ since the decomp's file layout of 32a9475b, and

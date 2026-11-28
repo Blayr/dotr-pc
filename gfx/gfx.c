@@ -11,6 +11,7 @@
 
 static gfx_config cfg;
 int gfx_no_draw;
+double gfx_t_vu1, gfx_t_gif, gfx_t_gif_in_vu1;
 static const u32 *movie_rgba;   /* a movie frame shown instead of the GS output (movie/movie_play.c) */
 static int movie_w, movie_h;
 static u32 *frame_rgba;
@@ -147,6 +148,14 @@ static void speed_line(double t_field_start, double t_display)
  * field on (default 600 fields) and write gameprof.txt in the working folder: hottest 16-byte buckets in dotr.dll
  * (resolve with its PDB). A measuring tool only; off unless the variable is set. */
 #include <windows.h>
+double gfx_ms_now(void)
+{
+    static double scale;
+    LARGE_INTEGER c;
+    if (!scale) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); scale = 1000.0 / (double)f.QuadPart; }
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * scale;
+}
 #include <mmsystem.h>
 #pragma comment(lib, "winmm.lib")
 #define GP_N (1u << 22)

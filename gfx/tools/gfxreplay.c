@@ -108,6 +108,9 @@ int main(int argc, char **argv)
         LARGE_INTEGER f, t0, t1;
         double best = 1e9, sum = 0;
         ULONG64 c0, c1, cbest = ~0ull;   /* this thread's own CPU cycles: steadier than wall time on a busy PC */
+        extern u64 vu1_total_pairs, vu1_total_runs;
+        u64 p0 = vu1_total_pairs, r0 = vu1_total_runs;
+        double v0 = gfx_t_vu1, g0 = gfx_t_gif, gv0 = gfx_t_gif_in_vu1;
         QueryPerformanceFrequency(&f);
         prof_start();
         for (i = 0; i < loops; i++) {
@@ -126,6 +129,12 @@ int main(int argc, char **argv)
         prof_stop();
         if (loops > 0) printf("%d replays: best %.2f ms, average %.2f ms per frame; main thread best %.1f Mcycles\n",
                               loops, best, sum / loops, (double)cbest / 1e6);
+        if (loops > 0) printf("stages per frame: VU1 programs %.2f ms (without their GIF work), GIF/GS %.2f ms (%.2f of it from VU1)\n",
+                              (gfx_t_vu1 - v0 - (gfx_t_gif_in_vu1 - gv0)) / loops, (gfx_t_gif - g0) / loops,
+                              (gfx_t_gif_in_vu1 - gv0) / loops);
+        if (loops > 0) printf("VU1: %llu programs, %llu instruction pairs per frame (%.2f ns per pair)\n",
+                              (vu1_total_runs - r0) / loops, (vu1_total_pairs - p0) / loops,
+                              (gfx_t_vu1 - v0 - (gfx_t_gif_in_vu1 - gv0)) * 1e6 / (double)((vu1_total_pairs - p0) ? (vu1_total_pairs - p0) : 1));
     }
     if (getenv("DOTR_REPLAY_READOUT")) {   /* the window's per-field cost: reading the TV picture out of GS memory */
         int loops = atoi(getenv("DOTR_REPLAY_READOUT")), i, rw, rh;

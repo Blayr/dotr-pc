@@ -183,6 +183,7 @@ int gfx_replay_capture(const char *path)
     u32 ver, type, n;
     int events = 0;
     long max_ev;
+    int evlog;
     u8 *data = NULL;
     size_t dcap = 0;
     if (!f) return -1;
@@ -203,12 +204,13 @@ int gfx_replay_capture(const char *path)
     {
         const char *e = getenv("DOTR_REPLAY_MAXEV");   /* replay only the first n events (bisecting) */
         max_ev = e ? atol(e) : -1;
+        evlog = getenv("DOTR_REPLAY_EVLOG") != NULL;   /* read once: per event it was half a heavy frame's replay time */
     }
     while (fread(&type, 4, 1, f) == 1 && fread(&n, 4, 1, f) == 1) {
         if (type == EV_END || (max_ev >= 0 && events >= max_ev)) break;
         if (n > dcap) { u8 *nd = (u8 *)realloc(data, n); if (!nd) break; data = nd; dcap = n; }
         if (fread(data, 1, n, f) != n) break;
-        if (getenv("DOTR_REPLAY_EVLOG")) hw_log(2, "replay event %d: type %u, %u bytes", events, type, n);
+        if (evlog) hw_log(2, "replay event %d: type %u, %u bytes", events, type, n);
         switch (type) {
         case EV_VIF1: vif1_write((const u32 *)data, n / 4); break;
         case EV_GIF3: gif_write(GIF_PATH3, (const qword *)data, n / 16); break;

@@ -19,7 +19,8 @@ static double now_ms(void)
  * millisecond; print the hottest addresses, to resolve with gfxbench.map. */
 static HANDLE prof_main;
 static volatile int prof_on;
-static unsigned prof_hits[1 << 16], prof_base;
+#define PROF_BUCKETS (1u << 20)      /* 16 MB of code in 16-byte buckets: the whole exe (it was 1 MB, which dropped most of it) */
+static unsigned prof_hits[PROF_BUCKETS], prof_base, prof_outside;
 static DWORD WINAPI prof_thread(LPVOID a)
 {
     (void)a;
@@ -31,7 +32,7 @@ static DWORD WINAPI prof_thread(LPVOID a)
         c.ContextFlags = CONTEXT_CONTROL;
         if (GetThreadContext(prof_main, &c)) {
             unsigned o = ((unsigned)c.Eip - prof_base) >> 4;
-            if (o < (1u << 16)) prof_hits[o]++;
+            if (o < PROF_BUCKETS) prof_hits[o]++; else prof_outside++;   /* the driver, the C library, Windows */
         }
         ResumeThread(prof_main);
     }
@@ -52,11 +53,13 @@ static void prof_stop(void)
     if (!prof_on) return;
     prof_on = 0;
     Sleep(5);
-    for (i = 0; i < (1u << 16); i++) total += prof_hits[i];
-    printf("profile: %u samples; hottest (module offset, 16-byte bucket):\n", total);
-    for (k = 0; k < 400; k++) {
+    for (i = 0; i < PROF_BUCKETS; i++) total += prof_hits[i];
+    total += prof_outside;
+    printf("profile: %u samples, %.1f%% outside the exe; hottest (module offset, 16-byte bucket):\n", total,
+           total ? 100.0 * prof_outside / total : 0.0);
+    for (k = 0; k < 2000; k++) {
         unsigned best = 0, bi = 0;
-        for (i = 0; i < (1u << 16); i++) if (prof_hits[i] > best) { best = prof_hits[i]; bi = i; }
+        for (i = 0; i < PROF_BUCKETS; i++) if (prof_hits[i] > best) { best = prof_hits[i]; bi = i; }
         if (!best) break;
         printf("  %08x %5.1f%%\n", 0x400000u + bi * 16, 100.0 * best / total);   /* as in the .map (base 0x400000) */
         prof_hits[bi] = 0;

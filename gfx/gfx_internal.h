@@ -114,6 +114,10 @@ void gs_flush(void);
 extern int gs_in_dma;
 void gs_flush_async(void);            /* start drawing the queue on the workers, keep going (gs_draw.c) */
 void gs_sync_blocks(u32 lo, u32 hi);  /* wait for queued drawing into GS blocks lo..hi */
+/* Stage timers (ms, accumulated; readers take differences): VU1 programs (with the GIF work their XGKICKs do), all
+ * GIF/GS processing, and the part of it done inside VU1 programs. Feed the performance timeline and gfxreplay. */
+extern double gfx_t_vu1, gfx_t_gif, gfx_t_gif_in_vu1;
+double gfx_ms_now(void);
 extern int gfx_no_draw;   /* gfx_config.no_draw (or DOTR_GFX_NO_DRAW), off while captures are armed */
 
 /* Display read-out (gs_display.c): fills rgba (width*height) with what the TV shows; returns 0 if nothing. */

@@ -58,10 +58,17 @@ static u32 gif_write_inner(int path, const qword *q, u32 nq);
 u32 gif_write(int path, const qword *q, u32 nq)
 {
     u32 n;
+    static int depth;
+    double t0 = depth++ ? 0 : gfx_ms_now();
     gs_in_dma++;
     n = gif_write_inner(path, q, nq);
     gs_in_dma--;
     if (!gs_in_dma) gs_flush();
+    if (!--depth) {
+        double ms = gfx_ms_now() - t0;
+        gfx_t_gif += ms;
+        if (vu1.running) gfx_t_gif_in_vu1 += ms;   /* an XGKICK: inside gfx_t_vu1 too */
+    }
     return n;
 }
 
