@@ -188,7 +188,11 @@ static inline __m128i big4(__m128 v)   /* lanes at or beyond FLT_MAX in magnitud
  * the "bad" test below sends to the exact path, and that path applies vf_in itself; a denormal input is the signed
  * zero vf_in makes of it under the run's DAZ mode, in the arithmetic and the comparisons alike. So a lane the fast
  * path keeps had the inputs vf_in would have given it; the clamps were a quarter of every FMAC's work. */
-static __forceinline int fmac_vec(upper_res *r, int op, u32 dest, const vu_vec *fs, const vu_vec *tv)
+/* flagless: no instruction can ever see this result's MAC flags (gen_vu1x.py dead_mac). The "zero that is not an
+ * exact one" tests exist only for the U flag: under FTZ and round-toward-zero the fast path's value for such a lane
+ * is the signed zero the exact path makes too (an underflowed MADD product as well: vd_out flushes it the same way).
+ * So a flagless FMAC keeps only the overflow/Inf/NaN tests, which decide the value. */
+static __forceinline int fmac_vec(upper_res *r, int op, u32 dest, const vu_vec *fs, const vu_vec *tv, int flagless)
 {
     static const u8 rev4[16] = { 0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15 };
     __m128 a = _mm_loadu_ps(fs->f), b = _mm_loadu_ps(tv->f), z = _mm_setzero_ps(), res;
@@ -197,29 +201,35 @@ static __forceinline int fmac_vec(upper_res *r, int op, u32 dest, const vu_vec *
     switch (op) {
     case OP_ADD:
         res = _mm_add_ps(a, b);
-        bad = _mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(a, _mm_sub_ps(z, b))), _mm_castps_si128(_mm_cmpeq_ps(res, z)));
+        bad = flagless ? _mm_setzero_si128() :
+              _mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(a, _mm_sub_ps(z, b))), _mm_castps_si128(_mm_cmpeq_ps(res, z)));
         break;
     case OP_SUB:
         res = _mm_sub_ps(a, b);
-        bad = _mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(a, b)), _mm_castps_si128(_mm_cmpeq_ps(res, z)));
+        bad = flagless ? _mm_setzero_si128() :
+              _mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(a, b)), _mm_castps_si128(_mm_cmpeq_ps(res, z)));
         break;
     case OP_MUL:
         res = _mm_mul_ps(a, b);
-        bad = _mm_and_si128(_mm_castps_si128(_mm_cmpeq_ps(res, z)),
+        bad = flagless ? _mm_setzero_si128() :
+              _mm_and_si128(_mm_castps_si128(_mm_cmpeq_ps(res, z)),
                             _mm_castps_si128(_mm_and_ps(_mm_cmpneq_ps(a, z), _mm_cmpneq_ps(b, z))));
         break;
     case OP_MADD: case OP_MSUB: {
         __m128 acc = _mm_loadu_ps(vu1.acc.f), p = _mm_mul_ps(a, b);
-        bad = _mm_or_si128(big4(p), _mm_and_si128(_mm_castps_si128(_mm_cmpeq_ps(p, z)),
+        bad = flagless ? big4(p) :
+              _mm_or_si128(big4(p), _mm_and_si128(_mm_castps_si128(_mm_cmpeq_ps(p, z)),
                                                  _mm_castps_si128(_mm_and_ps(_mm_cmpneq_ps(a, z), _mm_cmpneq_ps(b, z)))));
         if (op == OP_MADD) {
             res = _mm_add_ps(acc, p);
-            bad = _mm_or_si128(bad, _mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(acc, _mm_sub_ps(z, p))),
-                                                     _mm_castps_si128(_mm_cmpeq_ps(res, z))));
+            if (!flagless)
+                bad = _mm_or_si128(bad, _mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(acc, _mm_sub_ps(z, p))),
+                                                         _mm_castps_si128(_mm_cmpeq_ps(res, z))));
         } else {
             res = _mm_sub_ps(acc, p);
-            bad = _mm_or_si128(bad, _mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(acc, p)),
-                                                     _mm_castps_si128(_mm_cmpeq_ps(res, z))));
+            if (!flagless)
+                bad = _mm_or_si128(bad, _mm_andnot_si128(_mm_castps_si128(_mm_cmpeq_ps(acc, p)),
+                                                         _mm_castps_si128(_mm_cmpeq_ps(res, z))));
         }
         break;
     }
@@ -237,13 +247,11 @@ static __forceinline int fmac_vec(upper_res *r, int op, u32 dest, const vu_vec *
     return 1;
 }
 
-/* tv: the second operand as raw VU bits (ft, or the broadcast field, I or Q); vf_in is applied per lane here */
-static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs, const vu_vec *tv, int to_acc, int reg)
+/* Lane by lane, exactly (vf_in on the inputs, double arithmetic, vd_out): MAX/MINI always, the other kinds when the
+ * SSE fast path declines a lane. tv: the second operand as raw VU bits (ft, or the broadcast field, I or Q). */
+static __forceinline void fmac_lanes(upper_res *r, int op, u32 dest, const vu_vec *fs, const vu_vec *tv)
 {
     int i;
-    r->dest = dest; r->mac = 0; r->sets_mac = (op != OP_MAX && op != OP_MINI);
-    r->writes_vf = !to_acc && reg != 0; r->writes_acc = to_acc; r->reg = reg;
-    if (op <= OP_MUL && fmac_vec(r, op, dest, fs, tv)) return;
     for (i = 0; i < 4; i++) {
         float a, b;
         double res = 0;
@@ -275,7 +283,32 @@ static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs,
     }
 }
 
-static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nreads)
+/* The fast path's rare fallback (a handful of lanes per frame), out of line and not specialized: inlined into every
+ * translated FMAC it was most of the machine code of a VU1 block. Operands by value and its own result, so the
+ * caller's locals never have their address taken (that kept them out of registers everywhere: 60% slower). */
+static __declspec(noinline) void fmac_lanes_cold(upper_res *r, int op, u32 dest, vu_vec fs, vu_vec tv)
+{
+    fmac_lanes(r, op, dest, &fs, &tv);
+}
+
+static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs, const vu_vec *tv, int to_acc, int reg,
+                                int flagless)
+{
+    r->dest = dest; r->mac = 0; r->sets_mac = (op != OP_MAX && op != OP_MINI);
+    r->writes_vf = !to_acc && reg != 0; r->writes_acc = to_acc; r->reg = reg;
+    if (op <= OP_MUL) {
+        if (!fmac_vec(r, op, dest, fs, tv, flagless)) {
+            upper_res t = *r;
+            fmac_lanes_cold(&t, op, dest, *fs, *tv);
+            r->val = t.val;
+            r->mac = t.mac;
+        }
+        return;
+    }
+    fmac_lanes(r, op, dest, fs, tv);   /* MAX, MINI */
+}
+
+static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nreads, int flagless)
 {
     u32 op = w & 0x3F, dest = DEST(w), ft = FT(w), fs = FS(w), fd = FD(w);
     vu_vec tv;
@@ -322,7 +355,7 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
                 RD(ft); RD(REG_ACC);
                 a.u[0] = vs->u[1]; a.u[1] = vs->u[2]; a.u[2] = vs->u[0]; a.u[3] = vs->u[3];
                 sv.u[0] = vt->u[2]; sv.u[1] = vt->u[0]; sv.u[2] = vt->u[1]; sv.u[3] = vt->u[3];
-                fmac(r, OP_MSUB, dest, &a, &sv, 0, (int)fd);
+                fmac(r, OP_MSUB, dest, &a, &sv, 0, (int)fd, flagless);
                 return;
             }
             case 0x2F: FULLT(); RD(ft); kind = OP_MINI; break;
@@ -330,7 +363,7 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
             }
         }
         if (kind == OP_MADD || kind == OP_MSUB) RD(REG_ACC);
-        fmac(r, kind, dest, vs, &tv, acc, (int)fd);
+        fmac(r, kind, dest, vs, &tv, acc, (int)fd, flagless);
         return;
     }
     {
@@ -395,14 +428,14 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
             RD(ft);
             a.u[0] = vs->u[1]; a.u[1] = vs->u[2]; a.u[2] = vs->u[0]; a.u[3] = vs->u[3];
             sv.u[0] = vt->u[2]; sv.u[1] = vt->u[0]; sv.u[2] = vt->u[1]; sv.u[3] = vt->u[3];
-            fmac(r, OP_MUL, dest, &a, &sv, 1, 0);
+            fmac(r, OP_MUL, dest, &a, &sv, 1, 0, flagless);
             return;
         }
         case 0x2F: *nreads = 0; return; /* NOP */
         default: return;
         }
         if (kind == OP_MADD || kind == OP_MSUB) RD(REG_ACC);
-        if (kind >= 0) fmac(r, kind, dest, vs, &tv, acc, 0);
+        if (kind >= 0) fmac(r, kind, dest, vs, &tv, acc, 0, flagless);
     }
 #undef BCAST
 #undef FULLT
@@ -695,7 +728,7 @@ static __forceinline int pair_step(runst *st, u32 pc, u32 lo, u32 hi, u64 skip, 
     if (upper_reads_q(hi) || (!(hi & 0x80000000u) && lo >> 25 == 0x40 && (((lo >> 4) & 0x7C) | (lo & 3)) == 0x64 &&
                               (lo & 0x3F) >= 0x3C))
         qp_update(cyc);
-    exec_upper(hi, &ur, ureads, &nu);
+    exec_upper(hi, &ur, ureads, &nu, nomac);
     if (!(hi & 0x80000000u))
         exec_lower(lo, pc, &lr, lreads, &nl, &cyc);
     else
@@ -714,7 +747,7 @@ static __forceinline int pair_step(runst *st, u32 pc, u32 lo, u32 hi, u64 skip, 
     if (q_busy && upper_reads_q(hi) && CYC_LE(q_ready, cyc)) {
         qp_update(cyc);
         nu = 0;
-        exec_upper(hi, &ur, ureads, &nu);
+        exec_upper(hi, &ur, ureads, &nu, nomac);
     }
 
     /* write back (writes to VF0 and VI0 are never made: every result path skips register 0) */
