@@ -183,10 +183,15 @@ static inline __m128i big4(__m128 v)   /* lanes at or beyond FLT_MAX in magnitud
     return _mm_cmpgt_epi32(m, _mm_set1_epi32(0x7F7FFFFE));
 }
 
-static __forceinline int fmac_vec(upper_res *r, int op, u32 dest, const vu_vec *fs, const float *tv)
+/* All operands (fs, ft or the broadcast value, ACC) are used as they are, without vf_in: an Inf or NaN in a written
+ * lane's input always gives an Inf or NaN result (x + Inf, x * Inf, Inf * 0, Inf - Inf, and MADD's product), which
+ * the "bad" test below sends to the exact path, and that path applies vf_in itself; a denormal input is the signed
+ * zero vf_in makes of it under the run's DAZ mode, in the arithmetic and the comparisons alike. So a lane the fast
+ * path keeps had the inputs vf_in would have given it; the clamps were a quarter of every FMAC's work. */
+static __forceinline int fmac_vec(upper_res *r, int op, u32 dest, const vu_vec *fs, const vu_vec *tv)
 {
     static const u8 rev4[16] = { 0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15 };
-    __m128 a = vf_in4(_mm_loadu_si128((const __m128i *)fs->u)), b = _mm_loadu_ps(tv), z = _mm_setzero_ps(), res;
+    __m128 a = _mm_loadu_ps(fs->f), b = _mm_loadu_ps(tv->f), z = _mm_setzero_ps(), res;
     __m128i bad;
     int lanes = rev4[dest & 15], zm, sm;   /* bit i = lane i written */
     switch (op) {
@@ -204,7 +209,7 @@ static __forceinline int fmac_vec(upper_res *r, int op, u32 dest, const vu_vec *
                             _mm_castps_si128(_mm_and_ps(_mm_cmpneq_ps(a, z), _mm_cmpneq_ps(b, z))));
         break;
     case OP_MADD: case OP_MSUB: {
-        __m128 acc = vf_in4(_mm_loadu_si128((const __m128i *)vu1.acc.u)), p = _mm_mul_ps(a, b);
+        __m128 acc = _mm_loadu_ps(vu1.acc.f), p = _mm_mul_ps(a, b);
         bad = _mm_or_si128(big4(p), _mm_and_si128(_mm_castps_si128(_mm_cmpeq_ps(p, z)),
                                                  _mm_castps_si128(_mm_and_ps(_mm_cmpneq_ps(a, z), _mm_cmpneq_ps(b, z)))));
         if (op == OP_MADD) {
@@ -232,7 +237,8 @@ static __forceinline int fmac_vec(upper_res *r, int op, u32 dest, const vu_vec *
     return 1;
 }
 
-static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs, const float *tv, int to_acc, int reg)
+/* tv: the second operand as raw VU bits (ft, or the broadcast field, I or Q); vf_in is applied per lane here */
+static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs, const vu_vec *tv, int to_acc, int reg)
 {
     int i;
     r->dest = dest; r->mac = 0; r->sets_mac = (op != OP_MAX && op != OP_MINI);
@@ -243,7 +249,7 @@ static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs,
         double res = 0;
         u32 fl = 0;
         if (!HASC(dest, i)) { r->val.u[i] = 0; continue; }
-        a = vf_in(fs->u[i]); b = tv[i];
+        a = vf_in(fs->u[i]); b = vf_in(tv->u[i]);
         if (op <= OP_MUL && fast_lane(op, a, b, (op == OP_MADD || op == OP_MSUB) ? vf_in(vu1.acc.u[i]) : 0.0f,
                                       &r->val.u[i], &fl)) {
             r->mac |= mac_bits(i, fl);
@@ -259,7 +265,7 @@ static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs,
             /* compare as VU floats; keep the exact bits of the chosen operand */
             u32 su = fs->u[i], tu;
             int pick_s = (op == OP_MAX) ? (a >= b) : (a <= b);
-            memcpy(&tu, &tv[i], 4);
+            memcpy(&tu, &b, 4);
             r->val.u[i] = pick_s ? su : tu;
             continue;
         }
@@ -272,13 +278,13 @@ static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs,
 static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nreads)
 {
     u32 op = w & 0x3F, dest = DEST(w), ft = FT(w), fs = FS(w), fd = FD(w);
-    float tv[4];
+    vu_vec tv;
     int i;
     const vu_vec *vs = &vu1.vf[fs], *vt = &vu1.vf[ft];
     r->writes_vf = r->writes_acc = r->sets_mac = r->sets_clip = 0;
     *nreads = 0;
-#define BCAST(x) do { float _b = vf_in(x); tv[0] = tv[1] = tv[2] = tv[3] = _b; } while (0)
-#define FULLT() _mm_storeu_ps(tv, vf_in4_exact(_mm_loadu_si128((const __m128i *)vt->u)))
+#define BCAST(x) do { u32 _b = (x); tv.u[0] = tv.u[1] = tv.u[2] = tv.u[3] = _b; } while (0)
+#define FULLT() (tv = *vt)
 #define RD(x) (reads[(*nreads)++] = (x))
     if (op < 0x3C) {
         u32 bc = w & 3;
@@ -312,11 +318,11 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
             case 0x2C: FULLT(); RD(ft); kind = OP_SUB; break;
             case 0x2D: FULLT(); RD(ft); kind = OP_MSUB; break;
             case 0x2E: { /* OPMSUB: fd.xyz = ACC - fs.yzx * ft.zxy */
-                vu_vec a; float sv[4];
+                vu_vec a, sv;
                 RD(ft); RD(REG_ACC);
                 a.u[0] = vs->u[1]; a.u[1] = vs->u[2]; a.u[2] = vs->u[0]; a.u[3] = vs->u[3];
-                sv[0] = vf_in(vt->u[2]); sv[1] = vf_in(vt->u[0]); sv[2] = vf_in(vt->u[1]); sv[3] = vf_in(vt->u[3]);
-                fmac(r, OP_MSUB, dest, &a, sv, 0, (int)fd);
+                sv.u[0] = vt->u[2]; sv.u[1] = vt->u[0]; sv.u[2] = vt->u[1]; sv.u[3] = vt->u[3];
+                fmac(r, OP_MSUB, dest, &a, &sv, 0, (int)fd);
                 return;
             }
             case 0x2F: FULLT(); RD(ft); kind = OP_MINI; break;
@@ -324,7 +330,7 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
             }
         }
         if (kind == OP_MADD || kind == OP_MSUB) RD(REG_ACC);
-        fmac(r, kind, dest, vs, tv, acc, (int)fd);
+        fmac(r, kind, dest, vs, &tv, acc, (int)fd);
         return;
     }
     {
@@ -385,18 +391,18 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
         case 0x2C: FULLT(); RD(ft); kind = OP_SUB; break;
         case 0x2D: FULLT(); RD(ft); kind = OP_MSUB; break;
         case 0x2E: { /* OPMULA: ACC.xyz = fs.yzx * ft.zxy */
-            vu_vec a; float sv[4];
+            vu_vec a, sv;
             RD(ft);
             a.u[0] = vs->u[1]; a.u[1] = vs->u[2]; a.u[2] = vs->u[0]; a.u[3] = vs->u[3];
-            sv[0] = vf_in(vt->u[2]); sv[1] = vf_in(vt->u[0]); sv[2] = vf_in(vt->u[1]); sv[3] = vf_in(vt->u[3]);
-            fmac(r, OP_MUL, dest, &a, sv, 1, 0);
+            sv.u[0] = vt->u[2]; sv.u[1] = vt->u[0]; sv.u[2] = vt->u[1]; sv.u[3] = vt->u[3];
+            fmac(r, OP_MUL, dest, &a, &sv, 1, 0);
             return;
         }
         case 0x2F: *nreads = 0; return; /* NOP */
         default: return;
         }
         if (kind == OP_MADD || kind == OP_MSUB) RD(REG_ACC);
-        if (kind >= 0) fmac(r, kind, dest, vs, tv, acc, 0);
+        if (kind >= 0) fmac(r, kind, dest, vs, &tv, acc, 0);
     }
 #undef BCAST
 #undef FULLT
