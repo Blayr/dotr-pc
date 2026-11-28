@@ -30,12 +30,13 @@ static int g_debug_menu;     /* --debug-menu (DOTR_DEV builds only): boot into t
 /* rules.json: the mode the memory-card check hands over to (10 = title) */
 int rt_first_mode(int mode) { return g_debug_menu ? -1 : mode; }
 
-/* DotR-PC.ini "renderer=gpu|exact", "gpu_stepping=direct|exact" and "saves=<folder>" become DOTR_RENDERER /
- * DOTR_GPU_STEPPING (for gfx_init) and DOTR_SAVES (runtime/memcard.c); an environment variable already set wins */
+/* DotR-PC.ini "renderer=gpu|exact", "gpu_stepping=direct|exact", "saves=<folder>" and "profile=1" become DOTR_RENDERER /
+ * DOTR_GPU_STEPPING (for gfx_init), DOTR_SAVES (runtime/memcard.c) and DOTR_PROFILE (runtime/prof.c); an environment
+ * variable already set wins */
 static void ini_to_env(void)
 {
     static const char *const keys[][2] = { { "renderer=", "DOTR_RENDERER" }, { "gpu_stepping=", "DOTR_GPU_STEPPING" },
-                                           { "saves=", "DOTR_SAVES" } };
+                                           { "saves=", "DOTR_SAVES" }, { "profile=", "DOTR_PROFILE" } };
     wchar_t ini[MAX_PATH];
     char line[256];
     FILE *f;

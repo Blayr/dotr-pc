@@ -207,6 +207,7 @@ static int game_mode(void)
 extern double gs_gpu_wait_ms;                       /* gfx/gpu/gs_gpu.c */
 extern volatile unsigned ee_fp_traps_game, ee_fp_traps_other;   /* runtime/eefloat.c */
 void report_prune(const char *folder, const char *pattern, int keep, int dirs);
+void prof_field(double wall_ms);                    /* runtime/prof.c */
 static FILE *g_perf;
 static void perf_field(unsigned long long cpu_us, double wall_s, int mode, int turn)
 {
@@ -273,6 +274,7 @@ void report_vblank(void)
     unsigned long long cpu = rt_game_cpu_us();
     double wall = rt_seconds();
     int m = game_mode(), turn = U8(DUEL + 0xD53);
+    if (g_wall_last > 0) prof_field((wall - g_wall_last) * 1000.0);   /* runtime/prof.c: DOTR_PROFILE=1 */
     if (g_wall_last > 0)
         report_record("field: game thread %llu.%llu ms, %u ms wall", (cpu - g_cpu_last) / 1000, (cpu - g_cpu_last) / 100 % 10,
                       (unsigned)((wall - g_wall_last) * 1000.0));
