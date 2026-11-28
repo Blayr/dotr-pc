@@ -99,6 +99,10 @@ static void vu1x_verify(void)
 }
 #endif
 
+/* VU1 programs the interpreter ran (micro memory other than the translated image): the performance timeline shows
+ * them, so a scene that falls back to the five times slower interpreter is seen in a play test */
+volatile unsigned vu1_interp_runs;
+
 static void vu1x_run(void)
 {
     if (vu1x_state < 0) {
@@ -122,6 +126,7 @@ static void vu1x_run(void)
         return;
     }
 #endif
+    vu1_interp_runs++;
     run_interp();
 }
 
