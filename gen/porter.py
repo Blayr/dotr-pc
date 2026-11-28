@@ -301,6 +301,14 @@ for ln in open(os.path.join(D, 'config/old_names.txt')):
     m = re.match(r'^(func_[0-9A-F]{8})\s*=\s*(\w+);', ln)
     if m: _old_txt[m.group(1)] = m.group(2)
 _text_at, _abs = {}, []
+# a C definition whose symbol the decomp's linker script sets by address (config/linker_syms.txt, e.g.
+# `_d_utod = 0x0017B380;` since 1237a277): in the ELF it is an absolute symbol, but it is that function
+abs_defs = {}
+for ln in open(os.path.join(D, 'main.nm')):
+    p_ = ln.split()
+    if len(p_) == 3 and p_[1] == 'A' and p_[2] in defs and 0x00100000 <= int(p_[0], 16) < 0x02000000:
+        abs_defs.setdefault(p_[2], int(p_[0], 16))
+for n_, a_ in abs_defs.items(): _text_at.setdefault(a_, n_)
 for ln in open(os.path.join(D, 'main.nm')):
     p_ = ln.split()
     if len(p_) != 3: continue
@@ -596,6 +604,7 @@ addr_early = {}
 for ln in open(os.path.join(D, 'main.funcs')):
     p_ = ln.split()
     if len(p_) >= 3: addr_early.setdefault(p_[-1], int(p_[0], 16))
+for n_, a_ in abs_defs.items(): addr_early.setdefault(n_, a_)
 uncast = [0]
 def _plain_callee(n_):
     # a cast call to a known definition becomes a direct call; not when floats are involved (EE soft-float doubles
@@ -846,6 +855,7 @@ for ln in open(os.path.join(D, 'main.nm')):
     if kind not in 'ADBRdbr' or not re.match(r'^[A-Za-z_]\w*$', name) or name in funcs_all or name in addr_alias: continue
     if LIBCALL.match(name): continue      # the PC compiler's own helper names (compiler-rt): never a PS2 address
     a = int(addr, 16)
+    if kind == 'A' and a in abs_defs.values(): continue   # another name of a function (its old func_ name)
     if 0x00100000 <= a < 0x02000000 or 0x70000000 <= a < 0x70004000:
         data.append((name, a))
 seen = set()
@@ -882,6 +892,7 @@ addr_of = {}
 for ln in open(os.path.join(D, 'main.funcs')):
     p = ln.split()
     if len(p) >= 3: addr_of.setdefault(p[-1], int(p[0], 16))
+for n_, a_ in abs_defs.items(): addr_of.setdefault(n_, a_)
 rows = []
 for name in sorted(native | set(stubbed) | (set(provided) & set(addr_of)), key=lambda n: addr_of.get(n, 0)):
     a = addr_of.get(name)

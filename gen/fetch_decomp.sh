@@ -2,7 +2,7 @@
 # Take a pinned, read-only snapshot of the decomp for the port generator (run in WSL).
 # usage: fetch_decomp.sh <decomp_copy> <dest_dir>
 # The source must be a clean copy at the pinned commit (gen/DECOMP_COMMIT) with a built build/main.elf
-# (make check done); the standing copy is ~/decomp/port_pin_32a9475b. Nothing is written into the source.
+# (make check done); the standing copy is ~/decomp/port_pin_<first 8 digits of the commit>. Nothing is written into the source.
 # The snapshot is not in git: asm/matchings holds code bytes from the game's executable.
 set -euo pipefail
 SRC=${1:?decomp copy}
