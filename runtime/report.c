@@ -205,6 +205,7 @@ static int game_mode(void)
  * as rising per-field cost: the game thread's CPU, wall time, the game thread's wait on the GPU, the whole process's
  * CPU (the window's present and sound threads too), memory and handles. */
 extern double gs_gpu_wait_ms;                       /* gfx/gpu/gs_gpu.c */
+extern volatile unsigned ee_fp_traps_game, ee_fp_traps_other;   /* runtime/eefloat.c */
 void report_prune(const char *folder, const char *pattern, int keep, int dirs);
 static FILE *g_perf;
 static void perf_field(unsigned long long cpu_us, double wall_s, int mode, int turn)
@@ -212,7 +213,7 @@ static void perf_field(unsigned long long cpu_us, double wall_s, int mode, int t
     static int state;                               /* 0 not opened, 1 writing, 2 off */
     static double t0, sec0, gpu0, field_wall, max_wall;
     static unsigned long long cpu0, proc0, field_cpu, max_cpu;
-    static unsigned n;
+    static unsigned n, fpg0, fpo0;
     FILETIME c, e, k, u;
     unsigned long long proc;
     if (state == 2) return;
@@ -231,7 +232,7 @@ static void perf_field(unsigned long long cpu_us, double wall_s, int mode, int t
         g_perf = fopen(path, "w");
         if (!g_perf) { state = 2; return; }
         fprintf(g_perf, "seconds,field,mode,turn,module,fields,game_ms_per_field,game_ms_max,wall_ms_per_field,wall_ms_max,"
-                        "gpu_wait_ms_per_field,process_cpu_percent,memory_mb,handles\n");
+                        "gpu_wait_ms_per_field,process_cpu_percent,memory_mb,handles,fp_traps_game,fp_traps_other\n");
         fflush(g_perf);
         state = 1;
         t0 = sec0 = field_wall = wall_s;
@@ -255,10 +256,12 @@ static void perf_field(unsigned long long cpu_us, double wall_s, int mode, int t
         proc = ((unsigned long long)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((unsigned long long)u.dwHighDateTime << 32 | u.dwLowDateTime);
         K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm);
         GetProcessHandleCount(GetCurrentProcess(), &handles);
-        fprintf(g_perf, "%.1f,%u,%d,%d,%s,%u,%.2f,%.1f,%.2f,%.1f,%.2f,%.0f,%u,%lu\n", wall_s - t0, rt_vblanks(), mode, turn,
+        fprintf(g_perf, "%.1f,%u,%d,%d,%s,%u,%.2f,%.1f,%.2f,%.1f,%.2f,%.0f,%u,%lu,%u,%u\n", wall_s - t0, rt_vblanks(), mode, turn,
                 mod && *mod ? mod : "-", n, (double)(cpu_us - cpu0) / 1000.0 / n, max_cpu / 1000.0,
                 (wall_s - sec0) * 1000.0 / n, max_wall * 1000.0, (gs_gpu_wait_ms - gpu0) / n,
-                (double)(proc - proc0) / 100000.0 / (wall_s - sec0), (unsigned)(pm.PrivateUsage >> 20), (unsigned long)handles);
+                (double)(proc - proc0) / 100000.0 / (wall_s - sec0), (unsigned)(pm.PrivateUsage >> 20), (unsigned long)handles,
+                ee_fp_traps_game - fpg0, ee_fp_traps_other - fpo0);
+        fpg0 = ee_fp_traps_game; fpo0 = ee_fp_traps_other;
         fflush(g_perf);
         sec0 = wall_s; cpu0 = cpu_us; gpu0 = gs_gpu_wait_ms; proc0 = proc; n = 0; max_cpu = 0; max_wall = 0;
     }

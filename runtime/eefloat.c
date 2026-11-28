@@ -26,6 +26,7 @@ static uintptr_t g_lo, g_hi;       /* the game's code (from the PS2-address func
 static int g_rearm, g_trace;
 static struct { uintptr_t lo, hi; } g_extra[8];    /* more code under the EE rule (ee_float_add_code) */
 static int g_nextra;
+volatile unsigned ee_fp_traps_game, ee_fp_traps_other;   /* traps handled: EE result written / re-run x86 style */
 
 /* code outside the function table that runs EE maths too: lane R's translated modules and its interpreter */
 void ee_float_add_code(uintptr_t lo, uintptr_t hi)
@@ -197,7 +198,18 @@ int ee_float_exception(EXCEPTION_POINTERS *e)
                 hw_log(1, "fp: EE rule at %08lX (%s)", c->Eip, ee_code(c->Eip) ? "game" : "other");
             }
         }
-        if (ee_code(c->Eip) && emulate(c)) return 1;
+        if (ee_code(c->Eip)) {
+            /* the EE result is worked out with the traps masked: ee_op's own overflow (a * b of two large values)
+             * trapped again inside this handler before, a nested exception and a single-step re-arm per trap;
+             * ee_clamp turns the masked x86 result into the EE's, so the result is the same */
+            unsigned csr = _mm_getcsr();
+            int done;
+            _mm_setcsr(csr | MXCSR_TRAPS);
+            done = emulate(c);
+            _mm_setcsr(csr & ~MXCSR_FLAGS);
+            if (done) { ee_fp_traps_game++; return 1; }
+        }
+        ee_fp_traps_other++;
         *mxcsr |= MXCSR_TRAPS;              /* not game code (or not an instruction handled here): x86 result */
         c->EFlags |= 0x100;
         g_rearm = 1;
