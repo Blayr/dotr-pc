@@ -16,6 +16,7 @@
  * started, plus the runtime's own (3 crash, 4 no frames).
  */
 #include <windows.h>
+#include <psapi.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -48,7 +49,7 @@ static unsigned g_start_frame, g_last_turn_frame;
 static int g_last_turn = -1;
 static int g_trace;
 static int g_auto = -2;     /* --auto-duel [id] (dev builds): -2 off, -1 each human seat plays as the opponent's AI, else that AI */
-static unsigned long long g_cpu_start;   /* the game thread's CPU time at the duel start (us) */
+static unsigned long long g_cpu_start, g_wall_start;   /* the game thread's CPU time (us) and GetTickCount64 (ms) at the duel start */
 unsigned long long rt_game_cpu_us(void);   /* runtime/crash.c */
 static int g_pad0;          /* --bot-pad0: side 0 played through pad 0 by the script below instead of the game's AI */
 
@@ -152,8 +153,16 @@ static void bot_vblank(void)
     if ((TURN << 8 | OWNER) != g_last_turn) {
         g_last_turn = TURN << 8 | OWNER;
         g_last_turn_frame = now;
-        out("turn %3u owner %u  lp %4u %4u  frame %6u  hash %016llx", TURN, OWNER, LP(0), LP(1), now,
-            (unsigned long long)state_hash());
+        {   /* the game thread's CPU (ms) and the process's private memory and handles: a slowdown or leak over a duel */
+            PROCESS_MEMORY_COUNTERS_EX pm = { sizeof pm };
+            DWORD handles = 0;
+            K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm);
+            GetProcessHandleCount(GetCurrentProcess(), &handles);
+            out("turn %3u owner %u  lp %4u %4u  frame %6u  hash %016llx  cpu %llu ms  wall %llu ms  mem %u KB  handles %lu", TURN,
+                OWNER, LP(0), LP(1), now, (unsigned long long)state_hash(), (rt_game_cpu_us() - g_cpu_start) / 1000,
+                GetTickCount64() - g_wall_start,
+                (unsigned)(pm.PrivateUsage >> 10), (unsigned long)handles);
+        }
         {
             const char *d = getenv("DOTR_BOT_DUMP");
             if (d && *d == '2') dump_state();
@@ -250,6 +259,7 @@ void rt_bot_duel_start(void)
     g_started = 1;
     g_start_frame = g_last_turn_frame = rt_vblanks();
     g_cpu_start = rt_game_cpu_us();
+    g_wall_start = GetTickCount64();
     out("duel start: seed %llu, frame %u", g_seed, g_start_frame);
     {
         const char *w = getenv("DOTR_BOT_WATCH");

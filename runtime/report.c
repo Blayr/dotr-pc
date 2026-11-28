@@ -17,6 +17,7 @@
 #include <string.h>
 #include "runtime.h"
 #include "hle_rt.h"
+#include <psapi.h>
 
 /* lane C's gfx hooks (gfx/gfx.h) */
 int gfx_save_picture(const char *png_path);
@@ -199,6 +200,70 @@ static int game_mode(void)
 #endif
 }
 
+/* The performance timeline: Logs\DotR-PC-perf-<time>.csv next to the exe, one line per second of play for the
+ * whole session (the flight recorder above keeps only the last 60 s). A slowdown that builds up over a duel shows
+ * as rising per-field cost: the game thread's CPU, wall time, the game thread's wait on the GPU, the whole process's
+ * CPU (the window's present and sound threads too), memory and handles. */
+extern double gs_gpu_wait_ms;                       /* gfx/gpu/gs_gpu.c */
+void report_prune(const char *folder, const char *pattern, int keep, int dirs);
+static FILE *g_perf;
+static void perf_field(unsigned long long cpu_us, double wall_s, int mode, int turn)
+{
+    static int state;                               /* 0 not opened, 1 writing, 2 off */
+    static double t0, sec0, gpu0, field_wall, max_wall;
+    static unsigned long long cpu0, proc0, field_cpu, max_cpu;
+    static unsigned n;
+    FILETIME c, e, k, u;
+    unsigned long long proc;
+    if (state == 2) return;
+    if (state == 0) {
+        char path[MAX_PATH], exe[MAX_PATH], *s;
+        SYSTEMTIME t;
+        GetModuleFileNameA(NULL, exe, MAX_PATH);
+        s = strrchr(exe, '\\');
+        if (s) s[1] = 0;
+        GetLocalTime(&t);
+        snprintf(path, sizeof path, "%sLogs", exe);
+        CreateDirectoryA(path, NULL);
+        report_prune(path, "DotR-PC-perf-*.csv", 19, 0);
+        snprintf(path, sizeof path, "%sLogs\\DotR-PC-perf-%04d-%02d-%02d_%02d-%02d-%02d.csv", exe, t.wYear, t.wMonth,
+                 t.wDay, t.wHour, t.wMinute, t.wSecond);
+        g_perf = fopen(path, "w");
+        if (!g_perf) { state = 2; return; }
+        fprintf(g_perf, "seconds,field,mode,turn,module,fields,game_ms_per_field,game_ms_max,wall_ms_per_field,wall_ms_max,"
+                        "gpu_wait_ms_per_field,process_cpu_percent,memory_mb,handles\n");
+        fflush(g_perf);
+        state = 1;
+        t0 = sec0 = field_wall = wall_s;
+        cpu0 = field_cpu = cpu_us;
+        gpu0 = gs_gpu_wait_ms;
+        GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
+        proc0 = ((unsigned long long)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((unsigned long long)u.dwHighDateTime << 32 | u.dwLowDateTime);
+        return;
+    }
+    n++;
+    if (cpu_us - field_cpu > max_cpu) max_cpu = cpu_us - field_cpu;
+    if (wall_s - field_wall > max_wall) max_wall = wall_s - field_wall;
+    field_cpu = cpu_us;
+    field_wall = wall_s;
+    if (wall_s - sec0 < 1.0) return;
+    {
+        PROCESS_MEMORY_COUNTERS_EX pm = { sizeof pm };
+        DWORD handles = 0;
+        const char *mod = rc_current_module();
+        GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
+        proc = ((unsigned long long)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((unsigned long long)u.dwHighDateTime << 32 | u.dwLowDateTime);
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm);
+        GetProcessHandleCount(GetCurrentProcess(), &handles);
+        fprintf(g_perf, "%.1f,%u,%d,%d,%s,%u,%.2f,%.1f,%.2f,%.1f,%.2f,%.0f,%u,%lu\n", wall_s - t0, rt_vblanks(), mode, turn,
+                mod && *mod ? mod : "-", n, (double)(cpu_us - cpu0) / 1000.0 / n, max_cpu / 1000.0,
+                (wall_s - sec0) * 1000.0 / n, max_wall * 1000.0, (gs_gpu_wait_ms - gpu0) / n,
+                (double)(proc - proc0) / 100000.0 / (wall_s - sec0), (unsigned)(pm.PrivateUsage >> 20), (unsigned long)handles);
+        fflush(g_perf);
+        sec0 = wall_s; cpu0 = cpu_us; gpu0 = gs_gpu_wait_ms; proc0 = proc; n = 0; max_cpu = 0; max_wall = 0;
+    }
+}
+
 /* every field (runtime/threads.c vblank): timing line, mode changes, duel start/end */
 void report_vblank(void)
 {
@@ -210,6 +275,7 @@ void report_vblank(void)
                       (unsigned)((wall - g_wall_last) * 1000.0));
     g_cpu_last = cpu;
     g_wall_last = wall;
+    perf_field(cpu, wall, m, turn);
 #ifdef DOTR_DEV
     {   /* DOTR_REPORT_AT=<field> (dev builds): a test report at that field, as F12 would make it */
         static int at = -2;
