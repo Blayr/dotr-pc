@@ -40,6 +40,10 @@ static void clut_load(u64 tex0)
                              BITS(gs.texclut, 12, 10), lo, hi);
     }
     gs_clut_gen++;
+    /* renderer=gpu: the CPU's copy of the CLUT is read only by the exact renderer's drawing and its texture tools,
+     * neither of which runs, and gs_vram is not current (GS memory is the GPU's), so it is not kept. Filling it read
+     * 256 pixels per CLUT load, a tenth of a heavy battle frame (Goddess with the Third Eye's attack). */
+    if (gs_gpu_only) return;
     for (i = 0; i < n; i++) {
         u32 x, y, c, e;
         if (csm == 0) {

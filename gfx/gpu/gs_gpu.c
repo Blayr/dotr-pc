@@ -299,7 +299,11 @@ static void tmem_sync(u32 lo, u32 hi)
     while (b <= hi) {
         u32 e;
         D3D11_BOX box;
-        if (!tdirty[b]) { b++; continue; }
+        /* the next dirty block, with the C library's vectorised search: every textured primitive asks about its
+         * texture's whole range, mostly clean (a byte-at-a-time scan was 5% of a heavy battle frame) */
+        const u8 *d = (const u8 *)memchr(tdirty + b, 1, hi - b + 1);
+        if (!d) break;
+        b = (u32)(d - tdirty);
         for (e = b; e + 1 <= hi && tdirty[e + 1]; e++) ;
         gs_gpu_flush();
         {
