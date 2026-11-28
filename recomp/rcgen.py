@@ -414,6 +414,13 @@ def translate_function(ctx, fn):
             return f'{tick}goto {lab(target)};'
         if target in ctx.starts:              # branch into another function = tail call
             return f'{ctx.cname(target)}(c); return;'
+        if ctx.lo <= target < ctx.hi:
+            # a stray piece the decomp splits off on its own (config/mod_pieces.txt since 1237a277): dead code at a
+            # module's text end that branches back into the middle of the function before it. Never run; if it
+            # ever were, the runtime stops with the addresses.
+            ctx.notes.append(f'{fn.name}: branch from {pc:08X} into the middle of another function ({target:08X}): '
+                             f'rc_bad_jump')
+            return f'rc_bad_jump(c, {hexc(pc)}, {hexc(target)}); return;'
         raise Unsupported(f'branch from {pc:08X} to {target:08X} outside any function')
 
     ends_open = True    # can control run off the end of what has been emitted so far?
