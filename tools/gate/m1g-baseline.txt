@@ -9,8 +9,11 @@
 # native and translated modules give identical frames and state hashes on seeds 1-9, 17 and 18, and identical captured
 # pictures. DOTR_NATIVE_MODULES=0 still gives the previous lines: seed 2 frames 25409 hash 30f31090a27a9616, seed 17
 # frames 31943, seed 18 frames 23775.
+# Seed 2 remade 28 Nov 2026 for BUG-2 (gen/rules.json, Ta_FinishMove): its old end, side 1 winning by reason 3 at
+# turn 9 with side 0 on 4000 LP, was side 0's deck leader deleted by an uninitialised target (tSide/tID 0, 0); it
+# now ends on LP (0 to 2300) at turn 10. Lane G's oracle agrees on seed 2 (no difference in Ta_FinishMove).
 # DotR.exe --boot --headless --fast --bot-duel <seed>. Seeds end in a win within 13 turns, both sides winning.
-seed 2: duel end: winner side 1, reason 3, turns 9, lp 4000 2300, frames 25421, hash a5bb83b99bc76d10
+seed 2: duel end: winner side 1, reason 0, turns 10, lp 0 2300, frames 31499, hash f8555bd392850ca4
 seed 17: duel end: winner side 1, reason 0, turns 13, lp 0 3700, frames 31941, hash 3b4c6f3d778c12ac
 seed 18: duel end: winner side 0, reason 0, turns 7, lp 4000 0, frames 23765, hash 3dd01347edc0576f
 # Speed: the game thread's own CPU time per duel field (bot duel "cpu:" line), recorded 18 Oct 2026 21:2x from main

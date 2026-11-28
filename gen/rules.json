@@ -209,6 +209,12 @@
    "old": "func_01E01870_b509(g, &g->fx[k], 0x21, g->fx[k].pos)",
    "new": "func_01E01870_b509(g, &g->fx[k], 0x21, &g->fx[k].pos)",
    "why": "native modules: a no-prototype call passes the colour struct by value where the definition takes a pointer (Metrowerks passes a pointer to a copy; the callee only reads it)"
+  },
+  {
+   "file": "rules_ta_finishmove.c",
+   "why": "Ta_FinishMove (BUG-2, a deck leader vanishing from the board): tSide/tID are set only when the destination square holds a unit (r >= 0), yet the battle-cleanup case 11 can KILL(tSide, tID) when it is empty. On the EE they live in $s0/$s1, which the sra/andi skip, so they keep the caller's: SzDuel_Act holds the duel block 0x00317490 in $s1 at both of its calls (0x1D1598, 0x1D5170), so tID is out of range and every lookup in KILL (SzDuel_GetCardInfo, SzDuel_GetUnitCardNo, Ta_GetUnitEffect, SzDuel_DelUnit, SzDuel_AddGrave, SzData_CalcExp) finds no unit: nothing happens. Uninitialised on the PC they were often 0, 0: side 0's deck leader was deleted and the duel ended (bot seed 3, frame 9212: Ta_FinishMove case 11 -> SzDuel_DelUnit(0, 0) at 4000 LP each). tID now starts as the EE's; $s0 varies by path, and any side with that tID finds no unit, so tSide starts as -1",
+   "old": "    r = SzDuel_GetMapUnitID(nX, nZ);\n    if (r >= 0) {\n        tSide = r >> 8;\n        tID = r & 0xff;\n    }",
+   "new": "    tSide = -1;\n    tID = 0x00317490;\n    r = SzDuel_GetMapUnitID(nX, nZ);\n    if (r >= 0) {\n        tSide = r >> 8;\n        tID = r & 0xff;\n    }"
   }
  ],
  "cut_why": "the PSS movie player (movie_play and everything only it reaches) is lane C movie/movie_play.c",
