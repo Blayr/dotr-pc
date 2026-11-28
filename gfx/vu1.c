@@ -192,6 +192,11 @@ static inline __m128i big4(__m128 v)   /* lanes at or beyond FLT_MAX in magnitud
  * exact one" tests exist only for the U flag: under FTZ and round-toward-zero the fast path's value for such a lane
  * is the signed zero the exact path makes too (an underflowed MADD product as well: vd_out flushes it the same way).
  * So a flagless FMAC keeps only the overflow/Inf/NaN tests, which decide the value. */
+static __forceinline __m128i dest_mask(u32 dest)   /* all ones in the lanes dest writes */
+{
+    return _mm_set_epi32(HASC(dest, 3) ? -1 : 0, HASC(dest, 2) ? -1 : 0, HASC(dest, 1) ? -1 : 0, HASC(dest, 0) ? -1 : 0);
+}
+
 static __forceinline int fmac_vec(upper_res *r, int op, u32 dest, const vu_vec *fs, const vu_vec *tv, int flagless)
 {
     static const u8 rev4[16] = { 0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15 };
@@ -305,7 +310,14 @@ static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs,
         }
         return;
     }
-    fmac_lanes(r, op, dest, fs, tv);   /* MAX, MINI */
+    {   /* MAX, MINI: compared as VU floats (vf_in), the chosen operand's bits kept: fs's as they are, ft's as vf_in made
+         * them (fmac_lanes, four lanes at once; the clamped values hold no NaN, and -0 and +0 compare equal alike) */
+        __m128i sraw = _mm_loadu_si128((const __m128i *)fs->u);
+        __m128 a = vf_in4_exact(sraw), b = vf_in4_exact(_mm_loadu_si128((const __m128i *)tv->u));
+        __m128i m = _mm_castps_si128(op == OP_MAX ? _mm_cmpge_ps(a, b) : _mm_cmple_ps(a, b));
+        __m128i v = _mm_or_si128(_mm_and_si128(m, sraw), _mm_andnot_si128(m, _mm_castps_si128(b)));
+        _mm_storeu_si128((__m128i *)r->val.u, _mm_and_si128(v, dest_mask(dest)));
+    }
 }
 
 static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nreads, int flagless)
@@ -384,13 +396,15 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
             return;
         }
         case 0x14: case 0x15: case 0x16: case 0x17: { /* FTOI */
+            /* four lanes at once, as the double path did lane by lane: vf_in, times a power of two (exact; an overflow
+             * gives FLT_MAX under round-toward-zero, which saturates as the double did), truncated, saturated at
+             * 2^31 (no float lies between 2147483647 and 2^31; below -2^31 cvttps gives 0x80000000 by itself) */
             static const float sc[4] = { 1.0f, 16.0f, 4096.0f, 32768.0f };
+            __m128 x = _mm_mul_ps(vf_in4_exact(_mm_loadu_si128((const __m128i *)vs->u)), _mm_set1_ps(sc[ext & 3]));
+            __m128i v = _mm_cvttps_epi32(x), big = _mm_castps_si128(_mm_cmpge_ps(x, _mm_set1_ps(2147483648.0f)));
+            v = _mm_or_si128(_mm_andnot_si128(big, v), _mm_and_si128(big, _mm_set1_epi32(0x7FFFFFFF)));
             r->writes_vf = ft != 0; r->reg = (int)ft; r->dest = dest;
-            for (i = 0; i < 4; i++) {
-                double d = (double)vf_in(vs->u[i]) * sc[ext & 3];
-                s32 v = d >= 2147483647.0 ? 0x7FFFFFFF : d <= -2147483648.0 ? (s32)0x80000000 : (s32)d;
-                r->val.s[i] = HASC(dest, i) ? v : 0;
-            }
+            _mm_storeu_si128((__m128i *)r->val.u, _mm_and_si128(v, dest_mask(dest)));
             return;
         }
         case 0x1C: BCAST(vu1.q); kind = OP_MUL; break;
@@ -400,12 +414,11 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
             return;
         case 0x1E: BCAST(vu1.i); kind = OP_MUL; break;
         case 0x1F: { /* CLIP fs.xyz against ft.w */
-            float wv = fabsf(vf_in(vt->u[3])), x = vf_in(vs->u[0]), y = vf_in(vs->u[1]), z = vf_in(vs->u[2]);
-            u32 c = 0;
+            /* the six comparisons at once (x, y, z against +-|w|; 0 - w is -w exactly, and -0 compares as +0) */
+            __m128 sv = vf_in4_exact(_mm_loadu_si128((const __m128i *)vs->u)), wv = _mm_set1_ps(fabsf(vf_in(vt->u[3])));
+            u32 g = (u32)_mm_movemask_ps(_mm_cmpgt_ps(sv, wv)), l = (u32)_mm_movemask_ps(_mm_cmplt_ps(sv, _mm_sub_ps(_mm_setzero_ps(), wv)));
+            u32 c = (g & 1) | ((l & 1) << 1) | ((g & 2) << 1) | ((l & 2) << 2) | ((g & 4) << 2) | ((l & 4) << 3);
             RD(ft);
-            if (x > wv) c |= 1; if (x < -wv) c |= 2;
-            if (y > wv) c |= 4; if (y < -wv) c |= 8;
-            if (z > wv) c |= 16; if (z < -wv) c |= 32;
             clip_latest = ((clip_latest << 6) | c) & 0xFFFFFF;
             r->sets_clip = 1; r->clip = clip_latest;
             return;
