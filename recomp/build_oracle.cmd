@@ -5,6 +5,7 @@ setlocal
 set J=%1
 if "%J%"=="" set J=4
 set VS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools
+if defined DOTR_VS set "VS=%DOTR_VS%"
 call "%VS%\VC\Auxiliary\Build\vcvars32.bat" >nul || exit /b 1
 set PATH=%VS%\VC\Tools\Llvm\bin;%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%
 set OUT=%~dp0..\build\Oracle

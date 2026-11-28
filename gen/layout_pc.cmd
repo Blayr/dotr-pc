@@ -3,6 +3,7 @@ rem Compile the layout probes with clang-cl (the PC build's compiler and flags);
 rem usage: layout_pc.cmd <work_dir>
 setlocal enabledelayedexpansion
 set VS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools
+if defined DOTR_VS set "VS=%DOTR_VS%"
 call "%VS%\VC\Auxiliary\Build\vcvars32.bat" >nul
 set PATH=%VS%\VC\Tools\Llvm\bin;%PATH%
 set INC=%~dp0out\include

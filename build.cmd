@@ -9,6 +9,7 @@ set BUILD_TYPE=%CONFIG%
 set DEV=ON
 if /i "%CONFIG%"=="Package" (set BUILD_TYPE=Release& set DEV=OFF)
 set VS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools
+if defined DOTR_VS set "VS=%DOTR_VS%"
 call "%VS%\VC\Auxiliary\Build\vcvars32.bat" >nul || exit /b 1
 set PATH=%VS%\VC\Tools\Llvm\bin;%VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%
 set SRC=%~dp0

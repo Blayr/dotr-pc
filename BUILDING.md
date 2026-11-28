@@ -22,7 +22,9 @@ executable `SLUS_205.15` inside has sha1 `bee9fc13d12ab2818822d905d820320fc6427f
    `git clone <decomp> ~/decomp/port_pin_<commit> && cd ~/decomp/port_pin_<commit> && git checkout <commit>`, copy
    your `assets/` in, build it (`make check`).
 2. If your copy is not at `~/decomp/port_pin_<commit>`, set `DOTR_DECOMP` to its WSL path first
-   (`set DOTR_DECOMP=/home/you/dotr-decomp`).
+   (`set DOTR_DECOMP=/home/you/dotr-decomp`). Other places that differ from the defaults: `DOTR_VS` (the Visual
+   Studio folder, e.g. `C:\Program Files\Microsoft Visual Studio\2022\Community`), `DOTR_PY` (python.exe) and
+   `DOTR_WSL` (the WSL distribution holding the decompilation, default `Ubuntu-24.04`).
 3. From a Windows command prompt in this folder:
 
        full-build.cmd "D:\path\to\Yu-Gi-Oh! The Duelists of the Roses (USA).iso"
@@ -30,8 +32,10 @@ executable `SLUS_205.15` inside has sha1 `bee9fc13d12ab2818822d905d820320fc6427f
    It snapshots the decompilation into `gen\decomp` (`gen/fetch_decomp.sh`), runs the generator (`gen/porter.py` ->
    `gen\out`) and the struct-layout check (`gen/bflayout.py`), builds (`build.cmd` -> `build\Release\bin`) and runs
    the windowless checks.
-4. The module recompiler: `recomp\build_rc.cmd` (see `recomp/README.md`); `full-build.cmd` and `build.cmd` pick up
-   its output when it is there.
+4. The module recompiler: make its input first, in WSL:
+   `bash recomp/fetch_input.sh ~/decomp/port_pin_<commit> <this folder's WSL path>/recomp/input` (the decomp's module
+   asm, after its `make split-modules`; gitignored), then `recomp\build_rc.cmd` (see `recomp/README.md`);
+   `full-build.cmd` and `build.cmd` pick up its output when it is there.
 5. Run: `build\Release\bin\DotR.exe --iso "D:\path\to\your.iso"` (console) or `DotR_GUI.exe` (window build; it finds
    an `.iso` next to it or asks for one once).
 
