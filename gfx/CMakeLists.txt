@@ -1,6 +1,6 @@
 # Lane G: the graphics core (DMA, VIF1, VU1, GIF, GS software renderer, D3D11 window, capture/replay).
 set(GFX_SOURCES
-  gs_mem.c gs.c gs_draw.c gs_display.c gif.c vif1.c vu1.c dma.c capture.c gfx.c display_d3d11.c vu0/vu0.c gs_fast.c gs_par.c gpu/gs_gpu.c)
+  gs_mem.c gs.c gs_draw.c gs_display.c gif.c vif1.c vu1.c dma.c capture.c gfx.c display_d3d11.c vu0/vu0.c gs_fast.c gs_par.c gs_thread.c gpu/gs_gpu.c)
 
 add_library(gfx STATIC ${GFX_SOURCES})
 target_include_directories(gfx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -11,12 +11,13 @@ typedef struct gif_path {
     float q_latch;
 } gif_path;
 
-static gif_path paths[3];
+static gif_path paths[3];   /* the parser that draws (the worker's, with GS processing on a worker thread) */
+static gif_path front[3];   /* gs_thread_on: the game thread's walk of the same stream (tags only) */
 
-void gif_reset(void) { memset(paths, 0, sizeof paths); }
+void gif_reset(void) { memset(paths, 0, sizeof paths); memset(front, 0, sizeof front); }
 
-int gif_path_idle(int path) { return !paths[path].in_tag; }
-int gif_path_ended(int path) { return !paths[path].in_tag && paths[path].eop; }
+int gif_path_idle(int path) { const gif_path *p = gs_thread_on ? front : paths; return !p[path].in_tag; }
+int gif_path_ended(int path) { const gif_path *p = gs_thread_on ? front : paths; return !p[path].in_tag && p[path].eop; }
 
 static u64 q64(const qword *q, int hi) { return hi ? (q->w[2] | ((u64)q->w[3] << 32)) : (q->w[0] | ((u64)q->w[1] << 32)); }
 
@@ -53,15 +54,34 @@ static void packed_write(gif_path *p, u32 r, const qword *q)
     }
 }
 
-static u32 gif_write_inner(int path, const qword *q, u32 nq);
+static u32 gif_write_inner(gif_path *paths, int path, const qword *q, u32 nq, int walk);
+
+/* the worker's side of a queued write (gs_thread.c) */
+u32 gif_write_back(int path, const qword *q, u32 nq)
+{
+    u32 n;
+    gs_in_dma++;
+    n = gif_write_inner(paths, path, q, nq, 0);
+    gs_in_dma--;
+    if (!gs_in_dma) gs_flush();
+    return n;
+}
 
 u32 gif_write(int path, const qword *q, u32 nq)
 {
     u32 n;
     static int depth;
-    double t0 = depth++ ? 0 : gfx_ms_now();
+    double t0;
+    if (gs_thread_on && !gs_on_worker()) {   /* walk the tags here, queue the words for the worker */
+        t0 = gfx_ms_now();
+        n = gif_write_inner(front, path, q, nq, 1);
+        gs_thread_put_gif(path, q, n);
+        if (vu1.running) gfx_t_gif_in_vu1 += gfx_ms_now() - t0;
+        return n;
+    }
+    t0 = depth++ ? 0 : gfx_ms_now();
     gs_in_dma++;
-    n = gif_write_inner(path, q, nq);
+    n = gif_write_inner(paths, path, q, nq, 0);
     gs_in_dma--;
     if (!gs_in_dma) gs_flush();
     if (!--depth) {
@@ -72,7 +92,9 @@ u32 gif_write(int path, const qword *q, u32 nq)
     return n;
 }
 
-static u32 gif_write_inner(int path, const qword *q, u32 nq)
+/* walk = 1: the game thread's walk with GS processing on the worker: the same tags, loops and packet ends, and of
+ * the register writes only SIGNAL/FINISH/LABEL (A+D in PACKED mode is the only way to reach them), done here */
+static u32 gif_write_inner(gif_path *paths, int path, const qword *q, u32 nq, int walk)
 {
     gif_path *p = &paths[path];
     u32 i = 0;
@@ -89,7 +111,7 @@ static u32 gif_write_inner(int path, const qword *q, u32 nq)
             p->loop = 0;
             p->reg = 0;
             p->q_latch = 1.0f;
-            if (p->flg == 0 && ((lo >> 46) & 1))
+            if (p->flg == 0 && ((lo >> 46) & 1) && !walk)
                 gs_write_reg(0x00, (lo >> 47) & 0x7FF);
             p->in_tag = p->nloop != 0;
             if (!p->in_tag && p->eop && path == GIF_PATH1)
@@ -99,7 +121,9 @@ static u32 gif_write_inner(int path, const qword *q, u32 nq)
         switch (p->flg) {
         case 0: { /* PACKED */
             u32 r = (u32)((p->regs >> (p->reg * 4)) & 0xF);
-            packed_write(p, r, &q[i++]);
+            if (!walk) packed_write(p, r, &q[i]);
+            else if (r == 0xE && (q[i].w[2] & 0xFF) >= 0x60 && (q[i].w[2] & 0xFF) <= 0x62) gs_signal_reg(q[i].w[2] & 0xFF, q64(&q[i], 0));
+            i++;
             if (++p->reg >= p->nreg) { p->reg = 0; p->loop++; }
             break;
         }
@@ -107,7 +131,7 @@ static u32 gif_write_inner(int path, const qword *q, u32 nq)
             int half;
             for (half = 0; half < 2 && p->loop < p->nloop; half++) {
                 u32 r = (u32)((p->regs >> (p->reg * 4)) & 0xF);
-                if (r != 0xE && r != 0xF) gs_write_reg(r, q64(&q[i], half));
+                if (r != 0xE && r != 0xF && !walk) gs_write_reg(r, q64(&q[i], half));
                 if (++p->reg >= p->nreg) { p->reg = 0; p->loop++; }
             }
             i++;
@@ -116,7 +140,7 @@ static u32 gif_write_inner(int path, const qword *q, u32 nq)
         default: { /* IMAGE: the rest of the run in one go */
             u32 n = nq - i;
             if (n > p->nloop - p->loop) n = p->nloop - p->loop;
-            gs_write_hwreg(q[i].w, 4 * n);
+            if (!walk) gs_write_hwreg(q[i].w, 4 * n);
             i += n;
             p->loop += n;
             break;

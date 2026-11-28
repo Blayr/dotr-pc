@@ -117,6 +117,17 @@ void gs_sync_blocks(u32 lo, u32 hi);  /* wait for queued drawing into GS blocks 
 /* Stage timers (ms, accumulated; readers take differences): VU1 programs (with the GIF work their XGKICKs do), all
  * GIF/GS processing, and the part of it done inside VU1 programs. Feed the performance timeline and gfxreplay. */
 extern double gfx_t_vu1, gfx_t_gif, gfx_t_gif_in_vu1;
+/* gs_thread.c: GIF/GS processing on a worker (renderer=gpu, the game). gfx_t_gs_wait: the game thread's waits on it. */
+extern int gs_thread_on;
+extern double gfx_t_gs_wait;
+int  gs_on_worker(void);
+void gs_thread_start(void);
+void gs_thread_stop(void);
+void gs_thread_sync(void);
+int  gs_thread_sync_timeout(unsigned ms);
+void gs_thread_put_gif(int path, const qword *q, u32 nq);
+void gs_thread_put_dma(int begin);
+void gs_signal_reg(u32 reg, u64 v);   /* gs.c: SIGNAL / FINISH / LABEL, on the game thread */
 double gfx_ms_now(void);
 extern int gfx_no_draw;   /* gfx_config.no_draw (or DOTR_GFX_NO_DRAW), off while captures are armed */
 

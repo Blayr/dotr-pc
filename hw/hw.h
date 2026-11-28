@@ -87,6 +87,7 @@ typedef struct gfx_config {
     const char *capture_dir; /* where F12 captures go; NULL = next to the exe */
     int no_draw;         /* 1: keep DMA/VIF/GS register and memory state but run no VU1 programs and draw no
                           * primitives (fast headless bot runs without --shots); ignored while a capture is armed */
+    int gs_thread;       /* 1: with the GPU renderer, GIF/GS processing on a worker thread (the game; tools leave 0) */
 } gfx_config;
 
 int    gfx_init(const gfx_config *cfg);      /* 1 = ok */

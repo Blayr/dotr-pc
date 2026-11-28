@@ -48,6 +48,11 @@ int gfx_init(const gfx_config *c)
         }
     }
     if (gs_gpu_only) display_use_device(gs_gpu_d3d_device());
+    {   /* the game with the GPU renderer: GIF/GS processing on a worker thread (gs_thread.c); DOTR_GS_THREAD=0 turns it
+         * off; never with DOTR_VU1X_VERIFY (its lockstep check snapshots the GIF state on the game thread) */
+        const char *t = getenv("DOTR_GS_THREAD");
+        if (cfg.gs_thread && gs_gpu_only && !(t && t[0] == '0') && !getenv("DOTR_VU1X_VERIFY")) gs_thread_start();
+    }
     if (!cfg.headless && !display_open(cfg.window_scale ? cfg.window_scale : 2)) {
         hw_log(0, "gfx: could not open the display window");
         return 0;
@@ -58,6 +63,7 @@ int gfx_init(const gfx_config *c)
 
 void gfx_shutdown(void)
 {
+    gs_thread_stop();
     gs_par_shutdown();
     gs_gpu_shutdown();
     if (!cfg.headless) display_close();
@@ -73,6 +79,7 @@ int gfx_display_frame(const hw_u32 **rgba, int *w, int *h)
     int fw, fh;
     u64 key[7];
     if (movie_rgba) { *rgba = movie_rgba; *w = movie_w; *h = movie_h; return 1; }   /* a movie is on the TV */
+    gs_thread_sync();
     /* nothing drawn or uploaded since the last read-out (it landed everything) and the same display settings:
      * the same picture (the game draws at 30 fps, so every other field) */
     key[0] = gs.pmode; key[1] = gs.dispfb[0]; key[2] = gs.dispfb[1]; key[3] = gs.display[0]; key[4] = gs.display[1];
@@ -264,6 +271,7 @@ void gfx_vblank(int field)
     const u32 *img;
     int w, h;
     (void)field;
+    gs_thread_sync();   /* the field's drawing is done before anything below looks at it */
     gp_field();
     {   /* DOTR_GPU_SYNC_EACH_FIELD=1 (renderer=gpu): the CPU copy of GS memory refreshed every field (bisecting) */
         static int sync = -1;

@@ -460,28 +460,32 @@ void gs_write_reg(u32 reg, u64 v)
         }
         break;
     case 0x54: { u32 w[2] = { (u32)v, (u32)(v >> 32) }; gs_write_hwreg(w, 2); break; }
+    /* SIGNAL, FINISH, LABEL: what the game sees of them (CSR, SIGLBLID, the interrupt) happens on the game thread at
+     * this point of the stream; with GS processing on the worker, gif.c's front walk has done it already */
+    case 0x60: case 0x62: if (!gs_on_worker()) gs_signal_reg(reg, v); break;
+    case 0x61: gs_flush(); if (!gs_on_worker()) gs_signal_reg(reg, v); break;
+    default: break;
+    }
+}
+
+void gs_signal_reg(u32 reg, u64 v)
+{
+    u32 id = (u32)v, mask = (u32)(v >> 32), cur;
+    switch (reg) {
     case 0x60:  /* SIGNAL: ID bits under the mask */
-        {
-            u32 id = (u32)v, mask = (u32)(v >> 32);
-            u32 cur = (u32)gs.siglblid;
-            gs.siglblid = (gs.siglblid & 0xFFFFFFFF00000000ull) | ((cur & ~mask) | (id & mask));
-            gs.csr |= 1;
-            if (!(gs.imr & 0x100)) hw_raise_intc(HW_INTC_GS);
-        }
+        cur = (u32)gs.siglblid;
+        gs.siglblid = (gs.siglblid & 0xFFFFFFFF00000000ull) | ((cur & ~mask) | (id & mask));
+        gs.csr |= 1;
+        if (!(gs.imr & 0x100)) hw_raise_intc(HW_INTC_GS);
         break;
-    case 0x61:
-        gs_flush();
+    case 0x61:  /* FINISH */
         gs.csr |= 2;
         if (!(gs.imr & 0x200)) hw_raise_intc(HW_INTC_GS);
         break;
-    case 0x62:
-        {
-            u32 id = (u32)v, mask = (u32)(v >> 32);
-            u32 cur = (u32)(gs.siglblid >> 32);
-            gs.siglblid = (gs.siglblid & 0xFFFFFFFFull) | ((u64)((cur & ~mask) | (id & mask)) << 32);
-        }
+    case 0x62:  /* LABEL */
+        cur = (u32)(gs.siglblid >> 32);
+        gs.siglblid = (gs.siglblid & 0xFFFFFFFFull) | ((u64)((cur & ~mask) | (id & mask)) << 32);
         break;
-    default: break;
     }
 }
 
@@ -548,6 +552,7 @@ hw_u64 gfx_gs_priv_read(hw_u32 addr)
 
 void gfx_gs_store_image(hw_u64 bitbltbuf, hw_u64 trxpos, hw_u64 trxreg, hw_u32 dst_addr, hw_u32 qwc)
 {
+    gs_thread_sync();   /* everything queued is drawn before the GS memory is read */
     capture_note_store(bitbltbuf, trxpos, trxreg, dst_addr, qwc);
     gs.bitbltbuf = bitbltbuf;
     gs.trxpos = trxpos;

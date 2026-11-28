@@ -116,6 +116,8 @@ int gfx_capture_now(const char *dir)
         snprintf(to_dir, sizeof to_dir, "%s", dir ? dir : "");
         snprintf(to_name, sizeof to_name, "gs-state");
         rec_field = field_no;
+        if (!gs_thread_sync_timeout(2000))
+            hw_log(1, "capture: the GS worker did not finish in 2 s: GS state as it is");
         if (gs_gpu_only && !gs_gpu_read_mem_timeout(gs_vram, 2000))
             hw_log(1, "capture: the GPU did not answer in 2 s: GS state written from the CPU copy");
         snapshot_state();
@@ -196,6 +198,7 @@ int gfx_replay_capture(const char *path)
         fclose(f); return -1;
     }
     gs_flush();
+    gs_thread_sync();
     gs_invalidate_all();
     gs_gpu_load_mem();
     vu1_micro_changed();

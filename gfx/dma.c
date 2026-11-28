@@ -122,11 +122,11 @@ int gfx_dma_kick(const hw_dma_kick *k)
     capture_note_kick(k);
     switch (k->channel) {
     case HW_DMA_VIF1: case HW_DMA_GIF:
-        gs_in_dma++;
+        /* the transfer is drawn as one batch; with GS processing on the worker the bracket goes to it in the queue */
+        if (gs_thread_on) gs_thread_put_dma(1); else gs_in_dma++;
         if (k->mode == 1) run_chain(k->channel, k->tadr, k->tte);
         else deliver_mem(k->channel, k->madr, k->qwc);
-        gs_in_dma--;
-        gs_flush_async();
+        if (gs_thread_on) gs_thread_put_dma(0); else { gs_in_dma--; gs_flush_async(); }
         hw_raise_dmac(k->channel);
         return 1;
     case HW_DMA_SPR_TO:

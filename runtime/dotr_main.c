@@ -416,6 +416,7 @@ static int boot(dotr_memory_map *map, const wchar_t *cmd)
     gc.headless = has_arg(cmd, L"--headless");
     rt_headless = gc.headless;              /* watchdog: headless runs stop on a hang, the window keeps going */
     gc.no_draw = gc.headless && !wcsstr(cmd, L"--shots ");    /* nobody looks: keep GS state, skip drawing */
+    gc.gs_thread = 1;                       /* GIF/GS processing on a worker thread when the GPU draws */
     crash_install();
     ini_to_env();
     if (!gfx_init(&gc)) { con_printf("DotR-PC: graphics could not start\n"); return 1; }
