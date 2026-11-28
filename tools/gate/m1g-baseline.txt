@@ -3,10 +3,16 @@
 # at zero: results no longer move with dotr.dll's code layout); lane G's oracle agrees with 8e104ef on all three.
 # Remade 19 Oct 2026 from lane/plat 7d540f2 (BUG-8: the camera yaw wrap rounds as on the EE; same winners, turns
 # and LP, frames +0/+4/+10, new state hashes; the oracle cannot judge rounding).
+# Remade 28 Nov 2026 for native code modules (native-modules fork): module code polls the --fast field clock once per
+# C loop turn instead of at every backward branch of its MIPS translation, so duels move by a few fields (same winners,
+# turns and LP; frames +12/-2/-10; seed 2's state hash changes). With DOTR_MODULE_POLL=0 (module code off that clock)
+# native and translated modules give identical frames and state hashes on seeds 1-9, 17 and 18, and identical captured
+# pictures. DOTR_NATIVE_MODULES=0 still gives the previous lines: seed 2 frames 25409 hash 30f31090a27a9616, seed 17
+# frames 31943, seed 18 frames 23775.
 # DotR.exe --boot --headless --fast --bot-duel <seed>. Seeds end in a win within 13 turns, both sides winning.
-seed 2: duel end: winner side 1, reason 3, turns 9, lp 4000 2300, frames 25409, hash 30f31090a27a9616
-seed 17: duel end: winner side 1, reason 0, turns 13, lp 0 3700, frames 31943, hash 3b4c6f3d778c12ac
-seed 18: duel end: winner side 0, reason 0, turns 7, lp 4000 0, frames 23775, hash 3dd01347edc0576f
+seed 2: duel end: winner side 1, reason 3, turns 9, lp 4000 2300, frames 25421, hash a5bb83b99bc76d10
+seed 17: duel end: winner side 1, reason 0, turns 13, lp 0 3700, frames 31941, hash 3b4c6f3d778c12ac
+seed 18: duel end: winner side 0, reason 0, turns 7, lp 4000 0, frames 23765, hash 3dd01347edc0576f
 # Speed: the game thread's own CPU time per duel field (bot duel "cpu:" line), recorded 18 Oct 2026 21:2x from main
 # 3baa3dc + the speed check; remade 19 Oct from 7d540f2, 11-13% lower after BUG-8 (headless, no drawing: guards game-logic speed; renderer speed is the picture step's).
 # The gate fails a seed above 1.5x of these.
