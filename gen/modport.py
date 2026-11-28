@@ -266,6 +266,14 @@ def port(mods, ctx):
                 args = [remap_text(a, fname) for a in remap.split_top(body[op + 1:ce - 1])]
                 if len(args) == 1 and args[0].strip() == '': args = []
                 view = views.get((fname, name), views.get((None, name)))
+                vr = view_rets.get((fname, name), view_rets.get((None, name)))
+                # a struct returned by value (the view) from a void definition taking the destination first: Metrowerks
+                # returns structs through a hidden pointer before the arguments (OBJ_GsRGB_RGB_IN2(dst, src) seen as
+                # Rgbaq f(src)), so the call gets a temporary and passes its address first
+                hidden = (vr and cr == 'void' and vr != 'void' and not vr.endswith('*') and not remap.SCALAR.match(vr)
+                          and callee and callee[0][0] == 'I' and callee[0][1].endswith('*'))
+                if hidden:
+                    callee = callee[1:]
                 new = None
                 if not (view == callee and len(args) == len(callee or [])):
                     new = remap.remap_args(args, view, callee)
@@ -287,8 +295,11 @@ def port(mods, ctx):
                     elif re.match(r'^[\w.\[\]>-]+$', a) and not re.match(r'^\d', a):
                         final[k_] = '*(%s *)&(%s)' % (pt, a)
                 call = body[m.start():op + 1] + ', '.join(final) + ')'
-                vr = view_rets.get((fname, name), view_rets.get((None, name)))
-                if vr and cr and vr != cr and vr.endswith('*') and (cr.endswith('*') or remap.SCALAR.match(cr)):
+                if hidden:
+                    stats['struct_returns'] = stats.get('struct_returns', 0) + 1
+                    call = '({ %s rv_; %s(&rv_%s); rv_; })' % (vr, body[m.start():op].rstrip(),
+                                                              ''.join(', ' + a for a in final))
+                elif vr and cr and vr != cr and vr.endswith('*') and (cr.endswith('*') or remap.SCALAR.match(cr)):
                     call = '((%s)%s)' % (vr, call)        # a pointer where the definition returns an integer: v0
                 elif vr and cr and vr != cr and cr.endswith('*') and remap.SCALAR.match(vr):
                     call = '((%s)%s)' % (vr, call)

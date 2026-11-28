@@ -72,6 +72,12 @@ static int listed(const char *list, const char *mod, uint32_t addr)
     return 0;
 }
 
+/* DOTR_NATIVE_CHECK=c027:01E00660,...: those functions keep their entry stub, and rc_enter runs the translation and
+ * the native function from the same PS2 memory and compares what each left (native_check.log, a diagnostic: their
+ * effects outside PS2 memory happen twice). */
+static char native_check[4096];
+static int native_check_on;
+
 static void *find_native_fn(const RcNativeModule *nm, uint32_t addr)
 {
     unsigned lo = 0, hi;
@@ -81,6 +87,7 @@ static void *find_native_fn(const RcNativeModule *nm, uint32_t addr)
         init = 1;
         GetEnvironmentVariableA("DOTR_NATIVE_ONLY", native_only, sizeof native_only);
         GetEnvironmentVariableA("DOTR_NATIVE_SKIP", native_skip, sizeof native_skip);
+        native_check_on = GetEnvironmentVariableA("DOTR_NATIVE_CHECK", native_check, sizeof native_check) > 0;
     }
     if (native_only[0] && !listed(native_only, nm->name, addr)) return NULL;
     if (listed(native_skip, nm->name, addr)) return NULL;
@@ -163,7 +170,9 @@ int rc_overlay_switch(void)
         uint32_t a = cur->funcs[i].addr;
         uint32_t room = i + 1 < cur->nfuncs ? cur->funcs[i + 1].addr - a : 8;
         void *native = find_native_fn(nm, a);
-        void *stub = native ? native : find_stub(a);
+        void *stub;
+        if (native && native_check_on && listed(native_check, cur->name, a)) native = NULL;   /* rc_enter checks it */
+        stub = native ? native : find_stub(a);
         uint8_t *at = (uint8_t *)(uintptr_t)a;
         int32_t rel;
         if (room < 5 || !stub) continue;               /* rcthunks.py reports any function this would skip */
@@ -217,6 +226,68 @@ static RcCpu *rc_cpu(void)
 /* Entry from native code (called by the generated stubs rc_e_<addr>). */
 unsigned rc_stat_entries, rc_stat_dispatch;     /* counts for rc_check.c */
 
+#define NC_RAM_LO 0x00100000u
+#define NC_RAM_HI 0x02000000u
+#define NC_SPR    0x70000000u
+#define NC_SPR_SZ 0x4000u
+/* the translation and the native function from the same memory; memory is left as the translation left it */
+static uint64_t native_check_call(const RcFunc *f, void *nfn, RcCpu *c, const uint32_t *args)
+{
+    static uint8_t *snap, *after, *ssnap, *safter;
+    static FILE *log;
+    static unsigned calls, differ;
+    uint32_t sp = (uint32_t)c->r[29], n = 0, first[12], k;
+    uint8_t tb[12], nb[12];
+    uint64_t vt;
+    uint32_t vn;
+    int i;
+    if (!snap) {
+        snap = (uint8_t *)malloc(NC_RAM_HI - NC_RAM_LO); after = (uint8_t *)malloc(NC_RAM_HI - NC_RAM_LO);
+        ssnap = (uint8_t *)malloc(NC_SPR_SZ); safter = (uint8_t *)malloc(NC_SPR_SZ);
+        log = fopen("native_check.log", "w");
+    }
+    memcpy(snap, (void *)(uintptr_t)NC_RAM_LO, NC_RAM_HI - NC_RAM_LO);
+    memcpy(ssnap, (void *)(uintptr_t)NC_SPR, NC_SPR_SZ);
+    rc_oracle_busy = 1;                                 /* no vblank or fiber switch inside the check */
+    for (i = 0; i < 8; i++) c->r[4 + i] = (uint64_t)(int64_t)(int32_t)args[i];
+    f->fn(c);
+    vt = c->r[2];
+    memcpy(after, (void *)(uintptr_t)NC_RAM_LO, NC_RAM_HI - NC_RAM_LO);
+    memcpy(safter, (void *)(uintptr_t)NC_SPR, NC_SPR_SZ);
+    memcpy((void *)(uintptr_t)NC_RAM_LO, snap, NC_RAM_HI - NC_RAM_LO);
+    memcpy((void *)(uintptr_t)NC_SPR, ssnap, NC_SPR_SZ);
+    vn = ((uint32_t (__cdecl *)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))nfn)(
+        args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]);
+    rc_oracle_busy = 0;
+    for (k = 0; k < NC_RAM_HI - NC_RAM_LO; k++) {
+        uint32_t a = NC_RAM_LO + k;
+        if (a >= sp - 0x10000 && a < sp) continue;      /* the translation's own frames on the PS2 stack */
+        if (((uint8_t *)(uintptr_t)NC_RAM_LO)[k] != after[k]) {
+            if (n < 12) { first[n] = a; tb[n] = after[k]; nb[n] = ((uint8_t *)(uintptr_t)NC_RAM_LO)[k]; }
+            n++;
+        }
+    }
+    for (k = 0; k < NC_SPR_SZ; k++)
+        if (((uint8_t *)(uintptr_t)NC_SPR)[k] != safter[k]) {
+            if (n < 12) { first[n] = NC_SPR + k; tb[n] = safter[k]; nb[n] = ((uint8_t *)(uintptr_t)NC_SPR)[k]; }
+            n++;
+        }
+    calls++;
+    if ((n || (uint32_t)vt != vn) && log && differ++ < 200) {
+        fprintf(log, "DIFF #%u %s_%08X args %X %X %X %X: v0 trans %08X native %08X; %u bytes", calls, cur->name, f->addr,
+                args[0], args[1], args[2], args[3], (uint32_t)vt, vn, n);
+        for (k = 0; k < n && k < 12; k++) fprintf(log, "%s %08X t%02X/n%02X", k ? "," : ":", first[k], tb[k], nb[k]);
+        fputc('\n', log);
+        fflush(log);
+    } else if (log && calls <= 3) {
+        fprintf(log, "same #%u %s_%08X (v0 %08X)\n", calls, cur->name, f->addr, vn);
+        fflush(log);
+    }
+    memcpy((void *)(uintptr_t)NC_RAM_LO, after, NC_RAM_HI - NC_RAM_LO);
+    memcpy((void *)(uintptr_t)NC_SPR, safter, NC_SPR_SZ);
+    return vt;
+}
+
 uint64_t rc_enter(uint32_t addr, const uint32_t *args)
 {
     RcCpu *c = rc_cpu();
@@ -224,6 +295,10 @@ uint64_t rc_enter(uint32_t addr, const uint32_t *args)
     const RcFunc *f = cur ? find_func(cur->funcs, cur->nfuncs, addr) : NULL;
     int i;
     if (!f) { rc_fatal(rc_current_module(), 0, addr); return 0; }
+    if (native_check_on && listed(native_check, cur->name, addr)) {
+        void *nfn = find_native_fn(find_native(cur->name), addr);
+        if (nfn) return native_check_call(f, nfn, c, args);
+    }
     if (rc_oracle_module_call(cur, f, c, args)) return c->r[2];   /* module oracle: made the call, checked */
     for (i = 0; i < 8; i++) c->r[4 + i] = (uint64_t)(int64_t)(int32_t)args[i];
     f->fn(c);

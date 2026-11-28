@@ -353,6 +353,8 @@ for f in allc:
 for t_ in mod_texts.values():
     for s0_, e1_, raw_, rt, ps_ in iter_decls(t_):
         name = old_alias0.get(raw_, raw_)
+        # a struct returned by value is no v0: Metrowerks passes a hidden pointer to it first (gen/modport.py)
+        if rt and not (rt.endswith('*') or remap.SCALAR.match(rt)): continue
         if name in defs and not defs[name][2] and name not in provided and rt and rt != 'void' \
                 and ret_and_name(defs[name][1])[0].replace('static', '').strip() == 'void':
             promote.setdefault(name, rt if rt in ('s32', 'u32', 'int') or rt.endswith('*') else 's32')
