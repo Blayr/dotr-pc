@@ -118,8 +118,9 @@ void rc_bad_jump(RcCpu *c, uint32_t from, uint32_t to);
 #ifndef RC_TICK
 #ifdef RC_PORT_BUILD
 extern unsigned int rt_poll_n;
+extern int rt_mod_poll_on;      /* runtime/threads.c: DOTR_MODULE_POLL=0 keeps module code off the --fast field clock */
 void rt_poll_slow(void);
-#define RC_TICK() ((++rt_poll_n & 0xFFF) ? (void)0 : rt_poll_slow())
+#define RC_TICK() ((rt_mod_poll_on && !(++rt_poll_n & 0xFFF)) ? rt_poll_slow() : (void)0)
 #else
 #define RC_TICK() ((void)0)
 #endif

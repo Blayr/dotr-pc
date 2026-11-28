@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include "rc_port.h"
 
+unsigned rc_stat_native_jumps, rc_stat_stub_jumps;     /* runtime/overlay.c's log line */
 void rc_thread_init(uint32_t ps2_stack_top) { (void)ps2_stack_top; }
 int rc_overlay_switch(void) { return -1; }
 const char *rc_current_module(void) { return NULL; }

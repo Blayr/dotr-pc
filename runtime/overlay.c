@@ -40,7 +40,11 @@ int rt_overlay_switch(void)
     }
     if (r == 0) rt_fatal("module %s has no translated code", name);
     FlushInstructionCache(GetCurrentProcess(), (void *)(uintptr_t)OVERLAY_BASE, OVERLAY_SIZE);
-    rt_log(2, "module %s switched in", rc_current_module() ? rc_current_module() : name);
+    {
+        extern unsigned rc_stat_native_jumps, rc_stat_stub_jumps;      /* recomp/rc_port.c */
+        rt_log(2, "module %s switched in (%u functions native, %u translated)",
+               rc_current_module() ? rc_current_module() : name, rc_stat_native_jumps, rc_stat_stub_jumps);
+    }
     return 1;
 }
 

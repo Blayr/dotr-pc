@@ -167,6 +167,48 @@
    "why": "see lSzBattle_DrawFakeShadow above",
    "old": "        func_0020AA30(saved, saved + 1);\n",
    "new": "        func_0020AA30(header.saved, header.saved + 1);\n"
+  },
+  {
+   "file": "mod_b379.c",
+   "old": "func_00205440(&q[0], mat, &pkt.v[0].x, &d[0])",
+   "new": "func_00205440(&q[0], mat, (void *)&pkt.v[0], &d[0])",
+   "why": "native modules: MWCC took the address of a bit-field (x, the first field of the vertex); it is the vertex's address"
+  },
+  {
+   "file": "mod_b379.c",
+   "old": "func_00205440(&q[1], mat, &pkt.v[1].x, &d[1])",
+   "new": "func_00205440(&q[1], mat, (void *)&pkt.v[1], &d[1])",
+   "why": "native modules: MWCC took the address of a bit-field (x, the first field of the vertex); it is the vertex's address"
+  },
+  {
+   "file": "mod_b379.c",
+   "old": "func_00205440(&q[2], mat, &pkt.v[2].x, &d[2])",
+   "new": "func_00205440(&q[2], mat, (void *)&pkt.v[2], &d[2])",
+   "why": "native modules: MWCC took the address of a bit-field (x, the first field of the vertex); it is the vertex's address"
+  },
+  {
+   "file": "mod_b379.c",
+   "old": "func_00205440(&q[3], mat, &pkt.v[3].x, &d[3])",
+   "new": "func_00205440(&q[3], mat, (void *)&pkt.v[3], &d[3])",
+   "why": "native modules: MWCC took the address of a bit-field (x, the first field of the vertex); it is the vertex's address"
+  },
+  {
+   "file": "mod_b274.c",
+   "old": "{ f32 q = 0.05f; func_001033D0(&g->cam1, 1.0f, q); }",
+   "new": "{ f32 q1 = 0.05f; func_001033D0(&g->cam1, 1.0f, q1); }",
+   "why": "native modules: this inner-block q shadows a local array q of the same function, which the stack-slack wrap renames"
+  },
+  {
+   "file": "mod_b402.c",
+   "old": "func_01E01870_b402(g, &g->fx[k], 0x21, g->fx[k].pos)",
+   "new": "func_01E01870_b402(g, &g->fx[k], 0x21, &g->fx[k].pos)",
+   "why": "native modules: a no-prototype call passes the colour struct by value where the definition takes a pointer (Metrowerks passes a pointer to a copy; the callee only reads it)"
+  },
+  {
+   "file": "mod_b509.c",
+   "old": "func_01E01870_b509(g, &g->fx[k], 0x21, g->fx[k].pos)",
+   "new": "func_01E01870_b509(g, &g->fx[k], 0x21, &g->fx[k].pos)",
+   "why": "native modules: a no-prototype call passes the colour struct by value where the definition takes a pointer (Metrowerks passes a pointer to a copy; the callee only reads it)"
   }
  ],
  "cut_why": "the PSS movie player (movie_play and everything only it reaches) is lane C movie/movie_play.c",

@@ -258,6 +258,12 @@ static void vblank_now(void)
  * or after 25 * 4096 turns with --fast (deterministic). A higher-priority thread it readied runs first, as on
  * the EE when an interrupt handler wakes one. */
 unsigned int rt_poll_n;
+/* Module code (translated or native) counts toward the poll clock, which in --fast runs also sets when a field ends
+ * (25 x 4096 polls). The two kinds poll at different places (every backward branch / every C loop turn), so the same
+ * duel moves by a few fields between them. DOTR_MODULE_POLL=0 leaves module code off that clock (a diagnostic: native
+ * and translated modules then give the same duel if they compute the same; a module loop waiting on an interrupt
+ * would hang). */
+int rt_mod_poll_on = 1;
 static unsigned int poll_slow_n;
 void rt_poll_slow(void)
 {
@@ -295,6 +301,13 @@ void rt_threads_run(void (*main_entry)(void *), void *arg)
         uint8_t *lo;
         uint8_t *top = alloc_stack(0x10000, &lo);
         if (top) rc_thread_init((uint32_t)(uintptr_t)top - 16);
+    }
+    {
+        char v[4];
+        if (GetEnvironmentVariableA("DOTR_MODULE_POLL", v, sizeof v) && v[0] == '0') {
+            rt_mod_poll_on = 0;
+            rt_log(1, "DOTR_MODULE_POLL=0: module code does not count toward the field clock (diagnostic)");
+        }
     }
     t0 = rt_seconds();
     next_vblank = t0 + 1.0 / 59.94;

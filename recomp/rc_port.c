@@ -3,6 +3,7 @@
  * The tables come from generated files: rc_modules.c (rcgen.py all), rc_entries.c and rc_exits.c (rcthunks.py).
  */
 #include <windows.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "rc_port.h"
@@ -25,6 +26,74 @@ extern const RcFunc rc_main_funcs[];            /* sorted by addr; rcx_ thunk of
 extern const unsigned rc_nmain_funcs;
 
 static const RcModule *cur;
+
+/* Native code modules (gen/modport.py -> gen/out/src/zz_modtab.c): each module's C functions compiled into dotr.dll,
+ * by PS2 address, sorted. A function start with a native function gets its jump to it (C calling convention, the
+ * module's own prototype, like runtime/tramp.c does for the main program); the rest (still in assembly) keep the
+ * entry stub into their translation. DOTR_NATIVE_MODULES=0: every module translated, as before (A/B checks). The
+ * module oracle (DOTR_RC_ORACLE=1) checks translated code at rc_enter, so it switches native modules off. */
+typedef struct RcNativeFunc { uint32_t addr; void *fn; } RcNativeFunc;
+typedef struct RcNativeModule { const char *name; const RcNativeFunc *funcs; uint32_t n; } RcNativeModule;
+extern const RcNativeModule rc_native_modules[];
+extern const unsigned rc_native_nmodules;
+static int native_on = -1;
+unsigned rc_stat_native_jumps, rc_stat_stub_jumps;     /* the last switch's jumps, for rc_check.c and the log */
+
+static const RcNativeModule *find_native(const char *name)
+{
+    unsigned i;
+    if (native_on < 0) {
+        char v[8];
+        DWORD n = GetEnvironmentVariableA("DOTR_NATIVE_MODULES", v, sizeof v);
+        native_on = !(n && v[0] == '0') && !GetEnvironmentVariableA("DOTR_RC_ORACLE", NULL, 0);
+    }
+    if (!native_on) return NULL;
+    for (i = 0; i < rc_native_nmodules; i++)
+        if (!strcmp(rc_native_modules[i].name, name)) return &rc_native_modules[i];
+    return NULL;
+}
+
+/* Bisecting a difference between native and translated module code (developer switches):
+ * DOTR_NATIVE_ONLY=b001,b046:01E01520  only these modules (or functions) native; DOTR_NATIVE_SKIP=... these translated. */
+static char native_only[4096], native_skip[4096];
+static int listed(const char *list, const char *mod, uint32_t addr)
+{
+    char key[32];
+    size_t n;
+    const char *p;
+    if (!list[0]) return 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0) snprintf(key, sizeof key, "%s", mod);
+        else snprintf(key, sizeof key, "%s:%08X", mod, addr);
+        n = strlen(key);
+        for (p = list; (p = strstr(p, key)) != NULL; p += n)
+            if ((p == list || p[-1] == ',') && (p[n] == 0 || p[n] == ',')) return 1;
+    }
+    return 0;
+}
+
+static void *find_native_fn(const RcNativeModule *nm, uint32_t addr)
+{
+    unsigned lo = 0, hi;
+    static int init;
+    if (!nm) return NULL;
+    if (!init) {
+        init = 1;
+        GetEnvironmentVariableA("DOTR_NATIVE_ONLY", native_only, sizeof native_only);
+        GetEnvironmentVariableA("DOTR_NATIVE_SKIP", native_skip, sizeof native_skip);
+    }
+    if (native_only[0] && !listed(native_only, nm->name, addr)) return NULL;
+    if (listed(native_skip, nm->name, addr)) return NULL;
+    hi = nm->n;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        if (nm->funcs[mid].addr < addr) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < nm->n && nm->funcs[lo].addr == addr ? nm->funcs[lo].fn : NULL;
+}
+
+int rc_native_modules_on(void) { return native_on > 0; }
 
 const char *rc_current_module(void) { return cur ? cur->name : NULL; }
 
@@ -76,16 +145,29 @@ int rc_overlay_switch(void)
                 }
             ee_float_add_code(lo, hi + 0x10000);                    /* + the last function's body */
             /* (the interpreter applies the same rule itself: rc_interp_port.c, RC_INTERP_EE_FLOAT) */
+            /* the native modules' code too (it may lie outside the game code's range) */
+            lo = (uintptr_t)-1; hi = 0;
+            for (j = 0; j < rc_native_nmodules; j++)
+                for (q = 0; q < rc_native_modules[j].n; q++) {
+                    uintptr_t a = (uintptr_t)rc_native_modules[j].funcs[q].fn;
+                    if (a < lo) lo = a;
+                    if (a > hi) hi = a;
+                }
+            if (lo < hi) ee_float_add_code(lo, hi + 0x10000);
             ee_done = 1;
         }
     }
+    const RcNativeModule *nm = find_native(name);
+    rc_stat_native_jumps = rc_stat_stub_jumps = 0;
     for (i = 0; i < cur->nfuncs; i++) {
         uint32_t a = cur->funcs[i].addr;
         uint32_t room = i + 1 < cur->nfuncs ? cur->funcs[i + 1].addr - a : 8;
-        void *stub = find_stub(a);
+        void *native = find_native_fn(nm, a);
+        void *stub = native ? native : find_stub(a);
         uint8_t *at = (uint8_t *)(uintptr_t)a;
         int32_t rel;
         if (room < 5 || !stub) continue;               /* rcthunks.py reports any function this would skip */
+        if (native) rc_stat_native_jumps++; else rc_stat_stub_jumps++;
         rel = (int32_t)((uintptr_t)stub - ((uintptr_t)at + 5));
         at[0] = 0xE9;
         memcpy(at + 1, &rel, 4);
