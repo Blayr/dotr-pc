@@ -134,6 +134,12 @@ int gfx_capture_now(const char *dir)
 }
 int capture_recording(void) { return recording; }
 
+/* An F12 capture that caught a field with nothing sent to VIF1 or the GIF (a game drawing at 20 or 15 fps leaves
+ * most fields empty) goes on recording, up to 4 fields more, so it holds a frame's drawing. Captures from
+ * DOTR_GFX_CAPTURE_AT stay one field each. */
+static u32 rec_stream, rec_more;
+static int rec_manual;
+
 void capture_begin_frame(void)
 {
     if (replaying) return;
@@ -144,10 +150,16 @@ void capture_begin_frame(void)
         auto_left = *end == ',' ? (u32)strtoul(end + 1, &end, 10) : 1;
         auto_next = strchr(end, ';') ? strchr(end, ';') + 1 : NULL;
     }
-    if (auto_left && field_no >= auto_from) { auto_left--; armed = 1; }
+    if (auto_left && field_no >= auto_from) { auto_left--; armed = 2; }
     field_no++;
-    if (recording) { recording = 0; finish_file(); }
-    if (armed) { armed = 0; recording = 1; rec_field = field_no - 1; snapshot(); }
+    if (recording) {
+        if (rec_manual && !rec_stream && rec_more < 4) rec_more++;
+        else { recording = 0; finish_file(); }
+    }
+    if (armed && !recording) {
+        rec_manual = armed == 1;
+        armed = 0; recording = 1; rec_field = field_no - 1; rec_stream = 0; rec_more = 0; snapshot();
+    }
 }
 
 void capture_note_kick(const hw_dma_kick *k) { event(EV_KICK, k, (u32)sizeof *k); }
@@ -166,6 +178,7 @@ void capture_note_store(u64 bitbltbuf, u64 trxpos, u64 trxreg, u32 dst, u32 qwc)
 
 void capture_note_stream(int kind, const u32 *words, u32 n)
 {
+    if (recording) rec_stream += n;
     event(kind == 0 ? EV_VIF1 : EV_GIF3, words, n * 4);
 }
 

@@ -731,8 +731,14 @@ static void test_display_and_capture(void)
         gs_write_pixel(PSMCT32, 0, 10, 100, 100, 0);
         CHECK(gfx_replay_capture("gfxtest_report\\gs-state.gcap") >= 0);
         CHECKEQ(gs_read_pixel(PSMCT32, 0, 10, 100, 100), 0x800080FF);
+        remove("gfxtest_report\\gs-capture.gcap");   /* a previous run's */
         gfx_capture_to("gfxtest_report");
         capture_begin_frame();
+        /* nothing is sent: an F12 capture goes on through up to 4 more empty fields, then is written */
+        { int k; for (k = 0; k < 4; k++) capture_begin_frame(); }
+        f = fopen("gfxtest_report\\gs-capture.gcap", "rb");
+        CHECK(f == NULL);
+        if (f) fclose(f);
         capture_begin_frame();
         f = fopen("gfxtest_report\\gs-capture.gcap", "rb");
         CHECK(f != NULL);
