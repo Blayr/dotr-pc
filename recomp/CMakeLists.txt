@@ -1,8 +1,10 @@
 # Lane R: the module recompiler. rcgen.py translates; the tests are windowless.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
-# The EE does a multiply and an add as two roundings: never fuse them.
-set(RC_FLAGS /clang:-ffp-contract=off /clang:-fwrapv /clang:-fno-strict-aliasing)
+# The EE does a multiply and an add as two roundings: never fuse them. No SLP vectorizing: it packed scalar float
+# divisions into 4-lane ones whose spare lanes divide 0 by 0, a trap (an exception) every time (Terra the Terrible:
+# 228,000 in one attack).
+set(RC_FLAGS /clang:-ffp-contract=off /clang:-fwrapv /clang:-fno-strict-aliasing /clang:-fno-slp-vectorize)
 
 # R1: instruction tests (interpreter vs translation).
 set(RC_UNIT_GEN ${CMAKE_CURRENT_BINARY_DIR}/rc_unit_gen.c)
