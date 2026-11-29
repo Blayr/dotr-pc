@@ -9,9 +9,13 @@ This pass asks clang which divisions in the generated sources are float division
 compiled with the build's own options) and rewrites `a / b` to `ee_fdiv(a, b)` (gen/out/include/port.h): the same
 result as the trap handler (a zero divisor gives FLT_MAX with the sign of the operands' signs; a denormal divisor
 counts as zero under the game thread's DAZ, as the hardware's did), and a plain division otherwise, whose rare
-overflow or invalid cases still trap as before. `x /= y` becomes `x = ee_fdiv(x, y)` when x is a variable or a member
-of one (evaluated twice, without side effects). Divisions in headers or macros, of other types, and any whose text
+overflow or invalid cases still trap as before. `x /= y` becomes `x = ee_fdiv(x, y)` when x is a variable, a member
+of one, an element indexed by a variable or a constant, or *p (evaluated twice, without side effects). Divisions in headers or macros, of other types, and any whose text
 does not read back exactly as `lhs / rhs` are left alone and counted.
+
+A product can overflow too, which the EE clamps to +-FLT_MAX and the PC traps for: a product with a division, or
+with a call in FMAX_CALLS, as an operand becomes `ee_fmul(a, b)` (the product in double, exact for two floats,
+clamped; ShFx_GetDrawSize at a depth of 0 gave Temple of Skulls' attack 143,000 traps).
 
     py gen/fdiv.py [gen/out]     (porter.py runs it on its output)
 """
@@ -76,22 +80,52 @@ def ftype(n):
 
 
 def plain(n):
-    """A variable, or a member of one (through . and ->): naming it twice has no side effect."""
+    """A variable, a member of one (through . and ->), an element of one indexed by a variable or a constant, or
+    what a variable points to: naming it twice has no side effect."""
     while n.get('kind') in ('ImplicitCastExpr', 'ParenExpr'):
         n = n['inner'][0]
-    if n.get('kind') == 'DeclRefExpr':
+    k = n.get('kind')
+    if k in ('DeclRefExpr', 'IntegerLiteral'):
         return True
-    if n.get('kind') == 'MemberExpr':
+    if k == 'MemberExpr':
+        return plain(n['inner'][0])
+    if k == 'ArraySubscriptExpr':
+        return all(plain(i) for i in n['inner'])
+    if k == 'UnaryOperator' and n.get('opcode') == '*':
         return plain(n['inner'][0])
     return False
 
 
+# Calls whose float result can be +-FLT_MAX (a zero divisor inside): ShFx_GetDrawSize(size, depth) at a depth of 0.
+# A product of one, or of a division, can overflow, which the EE clamps to +-FLT_MAX and the PC traps for.
+FMAX_CALLS = {'func_001018E0', 'ShFx_GetDrawSize', 'ee_fdiv'}   # ee_fdiv: a second run over its own output
+
+
+def may_be_fmax(n):
+    while n.get('kind') in ('ImplicitCastExpr', 'ParenExpr'):
+        n = n['inner'][0]
+    if n.get('kind') == 'BinaryOperator' and n.get('opcode') == '/' and ftype(n) == 'float':
+        return True
+    if n.get('kind') == 'CallExpr' and n.get('inner'):
+        c = n['inner'][0]
+        while c.get('kind') in ('ImplicitCastExpr', 'ParenExpr'):
+            c = c['inner'][0]
+        return c.get('kind') == 'DeclRefExpr' and c.get('referencedDecl', {}).get('name') in FMAX_CALLS
+    return False
+
+
 def edits_of(t, main, data):
-    """[(start, end, lhs_start, lhs_end, rhs_start, rhs_end, compound)] with byte offsets; and skip counts"""
+    """[(start, end, lhs_start, lhs_end, rhs_start, rhs_end, kind)] with byte offsets (kind: '/', '/=' or '*');
+    and skip counts"""
     found, skipped = [], {'header_or_macro': 0, 'text': 0, 'compound_not_plain': 0}
 
-    def span(r):
+    def span(r, macro_name_first=False):
         b, e = r.get('begin', {}), r.get('end', {})
+        if macro_name_first and b.get('_macro') and not e.get('_macro'):
+            # a call through an object-like macro written in this file (#define func_001018E0 ShFx_GetDrawSize):
+            # its text starts where the macro name is
+            x = b.get('expansionLoc', {})
+            if 'offset' in x and not x.get('isMacroArgExpansion'): b = x
         if b.get('_macro') or e.get('_macro') or 'offset' not in b or 'offset' not in e: return None
         if not ('/' + (b.get('_file') or '').replace('\\', '/')).endswith('/' + main): return None
         return b['offset'], e['offset'] + e.get('tokLen', 0)
@@ -108,7 +142,13 @@ def edits_of(t, main, data):
                 elif o['opcode'] == '/=' and not plain(o['inner'][0]):
                     skipped['compound_not_plain'] += 1
                 else:
-                    found.append([s[0], s[1], l[0], l[1], r[0], r[1], o['opcode'] == '/='])
+                    found.append([s[0], s[1], l[0], l[1], r[0], r[1], o['opcode']])
+            elif o.get('kind') == 'BinaryOperator' and o.get('opcode') == '*' and ftype(o) == 'float' \
+                    and len(o.get('inner', [])) == 2 and any(may_be_fmax(i) for i in o['inner']):
+                s, l, r = (span(o['range'], True), span(o['inner'][0]['range'], True),
+                           span(o['inner'][1]['range'], True))
+                if s and l and r and l[0] == s[0] and r[1] == s[1] and data[l[1]:r[0]].strip() == b'*':
+                    found.append([s[0], s[1], l[0], l[1], r[0], r[1], '*'])
             for v in o.values(): walk(v)
         elif isinstance(o, list):
             for v in o: walk(v)
@@ -119,9 +159,11 @@ def edits_of(t, main, data):
 def apply(data, edits):
     """Rewrite innermost first; every other edit's offsets move with each replacement."""
     edits = sorted(edits, key=lambda e: e[1] - e[0])
-    for i, (s, e, ls, le, rs, re_, comp) in enumerate(edits):
+    for i, (s, e, ls, le, rs, re_, kind) in enumerate(edits):
         lhs, rhs = data[ls:le], data[rs:re_]
-        new = (lhs + b' = ee_fdiv(' + lhs + b', ' + rhs + b')') if comp else (b'ee_fdiv(' + lhs + b', ' + rhs + b')')
+        if kind == '/=': new = lhs + b' = ee_fdiv(' + lhs + b', ' + rhs + b')'
+        elif kind == '*': new = b'ee_fmul(' + lhs + b', ' + rhs + b')'
+        else: new = b'ee_fdiv(' + lhs + b', ' + rhs + b')'
         data = data[:s] + new + data[e:]
         delta = len(new) - (e - s)
         for o in edits[i + 1:]:
@@ -139,18 +181,20 @@ def one(cl, out, src):
     edits, skipped = edits_of(t, 'src/' + os.path.basename(main), data)
     if edits:
         open(src, 'wb').write(apply(data, edits))
-    return len(edits), skipped
+    return sum(e[6] != '*' for e in edits), sum(e[6] == '*' for e in edits), skipped
 
 
 def rewrite(out):
     cl = clang_cl()
     srcs = sorted(os.path.join(out, 'src', f) for f in os.listdir(os.path.join(out, 'src')) if f.endswith('.c'))
-    total, skipped = 0, {}
+    total, products, skipped = 0, 0, {}
     with ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) - 1)) as ex:
-        for n, sk in ex.map(lambda s: one(cl, out, s), srcs):
+        for n, m, sk in ex.map(lambda s: one(cl, out, s), srcs):
             total += n
+            products += m
             for k, v in sk.items(): skipped[k] = skipped.get(k, 0) + v
-    return {'float_divisions_without_trap': total, 'float_divisions_left': skipped}
+    return {'float_divisions_without_trap': total, 'float_products_without_trap': products,
+            'float_divisions_left': skipped}
 
 
 if __name__ == '__main__':

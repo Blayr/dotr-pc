@@ -486,6 +486,15 @@ with open(os.path.join(inc, 'port.h'), 'w', newline='\n') as w:
             '        union { float f; unsigned u; } x, y, r;\n'
             '        x.f = a; y.f = b; r.u = ((x.u ^ y.u) & 0x80000000u) | 0x7F7FFFFFu;\n'
             '        return r.f;\n    }\n    return a / b;\n}\n')
+    w.write('/* a float multiply with the EE FPU\'s result for an overflow (+-FLT_MAX) and no trap, for products of a '
+            'division or of a call that can give FLT_MAX (gen/fdiv.py). The double product of two floats is exact, so '
+            'rounding it to float is the float product. */\n'
+            'static __inline float ee_fmul(float a, float b)\n{\n'
+            '    double r = (double)a * (double)b;\n'
+            '    if (r > 3.4028234663852886e38 || r < -3.4028234663852886e38) {\n'
+            '        union { float f; unsigned u; } x, y, m;\n'
+            '        x.f = a; y.f = b; m.u = ((x.u ^ y.u) & 0x80000000u) | 0x7F7FFFFFu;\n'
+            '        return m.f;\n    }\n    return (float)r;\n}\n')
     w.write('/* the marker build (PORTER_SLACK_MARK=1, gen/stackslack.py): packet readers check what they read '
             '(runtime/slackmark.c) */\nvoid rt_mark_prim(const void *prim, void *ret);\n'
             'void rt_mark_node(const void *header, void *ret);\n')
