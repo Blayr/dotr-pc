@@ -975,8 +975,10 @@ with open(os.path.join(O, 'CMakeLists.txt'), 'w', newline='\n') as w:
     # No SLP vectorizing: it packed scalar float operations into 4-lane ones whose spare lanes divide 0 by 0, and a
     # packed operation traps when any lane does, used or not: the Metal Dragon attack (b408) took 99,667 float traps,
     # each a Windows exception (the results stayed right: runtime/eefloat.c patched every lane). clang-cl takes the
-    # option only through /clang: (a bare -fno-slp-vectorize is ignored without a word, as -fwrapv is).
-    w.write('target_compile_options(dotr_game_raw PRIVATE /FIport.h /GS- /Z7 /W0 -fwrapv -fno-strict-aliasing -fno-builtin\n'
+    # option only through /clang: (a bare -fno-slp-vectorize is ignored without a word, as a bare -fwrapv was).
+    # -fwrapv: a signed overflow wraps, as on the EE (MIPS addu), instead of being something the optimizer may assume
+    # never happens; the bare option had never reached the compiler (bot duels 1-6 and the gate the same with it).
+    w.write('target_compile_options(dotr_game_raw PRIVATE /FIport.h /GS- /Z7 /W0 /clang:-fwrapv -fno-strict-aliasing -fno-builtin\n'
             '  -ftrivial-auto-var-init=zero /clang:-fno-slp-vectorize -Wno-everything -Werror=implicit-function-declaration -ferror-limit=0)\n')
     w.write('# cmake -DDOTR_ORACLE=ON: every native function first calls lane R\'s differential (gen/oracle.py)\n'
             'if(DOTR_ORACLE)\n  target_compile_definitions(dotr_game_raw PRIVATE DOTR_ORACLE)\nendif()\n')
