@@ -495,6 +495,12 @@ with open(os.path.join(inc, 'port.h'), 'w', newline='\n') as w:
             '        union { float f; unsigned u; } x, y, m;\n'
             '        x.f = a; y.f = b; m.u = ((x.u ^ y.u) & 0x80000000u) | 0x7F7FFFFFu;\n'
             '        return m.f;\n    }\n    return (float)r;\n}\n')
+    w.write('/* a float -> unsigned 32-bit conversion without the trap (gen/fdiv.py): what clang\'s two-conversion '
+            'sequence gave with runtime/eefloat.c saturating each, the saturating int conversion of x */\n'
+            'static __inline unsigned ee_f2u(float x)\n{\n'
+            '    if (x >= 2147483648.0f) return 0x7FFFFFFFu;\n'
+            '    if (x > -2147483648.0f) return (unsigned)(int)x;\n'
+            '    return x != x ? 0u : 0x80000000u;\n}\n')
     w.write('/* the marker build (PORTER_SLACK_MARK=1, gen/stackslack.py): packet readers check what they read '
             '(runtime/slackmark.c) */\nvoid rt_mark_prim(const void *prim, void *ret);\n'
             'void rt_mark_node(const void *header, void *ret);\n')

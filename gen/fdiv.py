@@ -10,12 +10,15 @@ compiled with the build's own options) and rewrites `a / b` to `ee_fdiv(a, b)` (
 result as the trap handler (a zero divisor gives FLT_MAX with the sign of the operands' signs; a denormal divisor
 counts as zero under the game thread's DAZ, as the hardware's did), and a plain division otherwise, whose rare
 overflow or invalid cases still trap as before. `x /= y` becomes `x = ee_fdiv(x, y)` when x is a variable, a member
-of one, an element indexed by a variable or a constant, or *p (evaluated twice, without side effects). Divisions in headers or macros, of other types, and any whose text
-does not read back exactly as `lhs / rhs` are left alone and counted.
+of one, an element indexed by a variable or a constant, or *p (evaluated twice, without side effects). Divisions in
+headers or macros, of other types, and any whose text does not read back exactly as `lhs / rhs` are left alone and
+counted.
 
 A product can overflow too, which the EE clamps to +-FLT_MAX and the PC traps for: a product with a division, or
 with a call in FMAX_CALLS, as an operand becomes `ee_fmul(a, b)` (the product in double, exact for two floats,
 clamped; ShFx_GetDrawSize at a depth of 0 gave Temple of Skulls' attack 143,000 traps).
+
+A float converted to a 32-bit unsigned integer, by a cast or implicitly, becomes `ee_f2u(x)` (see U32 below).
 
     py gen/fdiv.py [gen/out]     (porter.py runs it on its output)
 """
@@ -114,6 +117,12 @@ def may_be_fmax(n):
     return False
 
 
+# float -> unsigned 32-bit: clang converts with two cvttss2si, one of x and one of x - 2^31, and picks one; the other
+# traps whenever x is negative or 2^31 or more (Kaminari Attack, Thunder Nyan Nyan: 14,000-18,000 traps an attack).
+# With runtime/eefloat.c saturating both, the result was the saturating int conversion of x, which ee_f2u gives.
+U32 = ('unsigned int', 'unsigned long')
+
+
 def edits_of(t, main, data):
     """[(start, end, lhs_start, lhs_end, rhs_start, rhs_end, kind)] with byte offsets (kind: '/', '/=' or '*');
     and skip counts"""
@@ -149,6 +158,11 @@ def edits_of(t, main, data):
                            span(o['inner'][1]['range'], True))
                 if s and l and r and l[0] == s[0] and r[1] == s[1] and data[l[1]:r[0]].strip() == b'*':
                     found.append([s[0], s[1], l[0], l[1], r[0], r[1], '*'])
+            elif o.get('kind') in ('CStyleCastExpr', 'ImplicitCastExpr') and o.get('castKind') == 'FloatingToIntegral' \
+                    and ftype(o) in U32 and len(o.get('inner', [])) == 1 and ftype(o['inner'][0]) == 'float':
+                s, x = span(o['range'], True), span(o['inner'][0]['range'], True)
+                if s and x and x[1] == s[1] and (o['kind'] == 'CStyleCastExpr' or x[0] == s[0]):
+                    found.append([s[0], s[1], x[0], x[1], x[0], x[1], 'u32'])
             for v in o.values(): walk(v)
         elif isinstance(o, list):
             for v in o: walk(v)
@@ -158,11 +172,12 @@ def edits_of(t, main, data):
 
 def apply(data, edits):
     """Rewrite innermost first; every other edit's offsets move with each replacement."""
-    edits = sorted(edits, key=lambda e: e[1] - e[0])
+    edits = sorted(edits, key=lambda e: (e[1] - e[0], e[6] == 'u32'))   # a conversion of a division: division first
     for i, (s, e, ls, le, rs, re_, kind) in enumerate(edits):
         lhs, rhs = data[ls:le], data[rs:re_]
         if kind == '/=': new = lhs + b' = ee_fdiv(' + lhs + b', ' + rhs + b')'
         elif kind == '*': new = b'ee_fmul(' + lhs + b', ' + rhs + b')'
+        elif kind == 'u32': new = b'ee_f2u(' + lhs + b')'
         else: new = b'ee_fdiv(' + lhs + b', ' + rhs + b')'
         data = data[:s] + new + data[e:]
         delta = len(new) - (e - s)
@@ -181,20 +196,20 @@ def one(cl, out, src):
     edits, skipped = edits_of(t, 'src/' + os.path.basename(main), data)
     if edits:
         open(src, 'wb').write(apply(data, edits))
-    return sum(e[6] != '*' for e in edits), sum(e[6] == '*' for e in edits), skipped
+    return [sum(e[6] in ('/', '/=') for e in edits), sum(e[6] == '*' for e in edits),
+            sum(e[6] == 'u32' for e in edits)], skipped
 
 
 def rewrite(out):
     cl = clang_cl()
     srcs = sorted(os.path.join(out, 'src', f) for f in os.listdir(os.path.join(out, 'src')) if f.endswith('.c'))
-    total, products, skipped = 0, 0, {}
+    counts, skipped = [0, 0, 0], {}
     with ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) - 1)) as ex:
-        for n, m, sk in ex.map(lambda s: one(cl, out, s), srcs):
-            total += n
-            products += m
+        for c, sk in ex.map(lambda s: one(cl, out, s), srcs):
+            counts = [a + b for a, b in zip(counts, c)]
             for k, v in sk.items(): skipped[k] = skipped.get(k, 0) + v
-    return {'float_divisions_without_trap': total, 'float_products_without_trap': products,
-            'float_divisions_left': skipped}
+    return {'float_divisions_without_trap': counts[0], 'float_products_without_trap': counts[1],
+            'float_to_u32_without_trap': counts[2], 'float_divisions_left': skipped}
 
 
 if __name__ == '__main__':
