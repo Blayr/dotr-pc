@@ -28,7 +28,18 @@ static int has_arg(const wchar_t *cmd, const wchar_t *arg) { return wcsstr(cmd, 
 static int g_debug_menu;     /* --debug-menu (DOTR_DEV builds only): boot into the game's developer menu */
 
 /* rules.json: the mode the memory-card check hands over to (10 = title) */
-int rt_first_mode(int mode) { return g_debug_menu ? -1 : mode; }
+int rt_first_mode(int mode)
+{
+#ifdef DOTR_DEV
+    {   /* DOTR_FIRST_MODE=<n> (dev builds): that game mode straight after the memory-card check (5: the 3D battle
+         * preview, which the animation sweep drives; runtime/animsweep.c) */
+        const char *e = getenv("DOTR_FIRST_MODE");
+        if (e && *e) return atoi(e);
+        if (getenv("DOTR_ANIM_SWEEP")) return 5;
+    }
+#endif
+    return g_debug_menu ? -1 : mode;
+}
 
 /* DotR-PC.ini "renderer=gpu|exact", "gpu_stepping=direct|exact", "saves=<folder>" and "profile=1" become DOTR_RENDERER /
  * DOTR_GPU_STEPPING (for gfx_init), DOTR_SAVES (runtime/memcard.c) and DOTR_PROFILE (runtime/prof.c); an environment

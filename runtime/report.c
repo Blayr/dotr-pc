@@ -263,6 +263,28 @@ static void issue(const char *fmt, ...)
     va_end(ap);
 }
 
+/* a new log file Logs\<prefix>-<time>.<ext> next to the exe (the animation sweep's table, hle/botduel.c) */
+void *rt_open_logfile(const char *prefix, const char *ext)
+{
+    char path[MAX_PATH], exe[MAX_PATH], *e;
+    SYSTEMTIME t;
+    GetModuleFileNameA(NULL, exe, MAX_PATH);
+    e = strrchr(exe, '\\');
+    if (e) e[1] = 0;
+    snprintf(path, sizeof path, "%sLogs", exe);
+    CreateDirectoryA(path, NULL);
+    GetLocalTime(&t);
+    snprintf(path, sizeof path, "%sLogs\\%s-%04d-%02d-%02d_%02d-%02d-%02d.%s", exe, prefix, t.wYear, t.wMonth, t.wDay,
+             t.wHour, t.wMinute, t.wSecond, ext);
+    return fopen(path, "w");
+}
+
+/* a card's name from the player's own disc (as the reports name them) */
+const char *rt_card_name(int card, char *out, int cap)
+{
+    return card_name(card, out, cap);
+}
+
 /* for other files (runtime/boardwatch.c) */
 void issue_note(const char *fmt, ...)
 {
@@ -283,10 +305,12 @@ static void issues_second(int mode, double at, double busy, unsigned traps, doub
         char scene[400], mods[80], site[400];
     } st;
     static int interp_told;
-    unsigned site_n;
-    uintptr_t site = ee_fp_top_site(&site_n);
-    /* not under --fast or the fast-forward key: the game runs flat out there by design */
-    int bad = mode > 0 && !rt_fast && !rt_fast_forward && (busy > 0.75 || traps > 3000);
+    unsigned site_n = 0;
+    /* not under --fast or the fast-forward key: the game runs flat out there by design (and the trap places are
+     * left to the animation sweep, hle/botduel.c) */
+    int watch = !rt_fast && !rt_fast_forward;
+    uintptr_t site = watch ? ee_fp_top_site(&site_n) : 0;
+    int bad = mode > 0 && watch && (busy > 0.75 || traps > 3000);
     if (interp && interp_told < 5) {
         char sc[400];
         interp_told++;

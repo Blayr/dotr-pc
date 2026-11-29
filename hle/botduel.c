@@ -9,11 +9,14 @@ int rt_bot_choice(int *deck0, int *deck1, int *duel0, int *duel1, int *map);
 
 #define BOT_START_FRAME 400      /* the boot's file loads are done by then (the Konami logo is up) */
 
+void animsweep_tick(void);   /* runtime/animsweep.c: DOTR_ANIM_SWEEP */
+
 /* called by Main_LoopProc every frame before SzGame_ModeAct (gen/rules.json) */
 void rt_bot_tick(void)
 {
     static int started;
     int d0, d1, c0, c1, map;
+    animsweep_tick();
     if (started || rt_vblank_count() < BOT_START_FRAME || !rt_bot_choice(&d0, &d1, &c0, &c1, &map)) return;
     started = 1;
     SzData_SetupFromConstDeck(0, d0);       /* built-in decks 0..50 (the Custom Duel decks are 48-50) ... */

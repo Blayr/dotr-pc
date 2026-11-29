@@ -962,9 +962,13 @@ with open(os.path.join(O, 'CMakeLists.txt'), 'w', newline='\n') as w:
     w.write('add_library(dotr_game_raw STATIC %s ${CMAKE_CURRENT_BINARY_DIR}/syms.obj)\n' % srcs)
     w.write('target_include_directories(dotr_game_raw PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include ${CMAKE_SOURCE_DIR}/runtime ${CMAKE_SOURCE_DIR}/hw)\n')
     # every local starts at zero: where the game reads a local before writing it the EE sees its own stack leftover,
-    # x86 a leftover that moves with dotr.dll's code layout (a bot duel's timing changed with an unrelated edit)
+    # x86 a leftover that moves with dotr.dll's code layout (a bot duel's timing changed with an unrelated edit).
+    # No SLP vectorizing: it packed scalar float operations into 4-lane ones whose spare lanes divide 0 by 0, and a
+    # packed operation traps when any lane does, used or not: the Metal Dragon attack (b408) took 99,667 float traps,
+    # each a Windows exception (the results stayed right: runtime/eefloat.c patched every lane). clang-cl takes the
+    # option only through /clang: (a bare -fno-slp-vectorize is ignored without a word, as -fwrapv is).
     w.write('target_compile_options(dotr_game_raw PRIVATE /FIport.h /GS- /Z7 /W0 -fwrapv -fno-strict-aliasing -fno-builtin\n'
-            '  -ftrivial-auto-var-init=zero -Wno-everything -Werror=implicit-function-declaration -ferror-limit=0)\n')
+            '  -ftrivial-auto-var-init=zero /clang:-fno-slp-vectorize -Wno-everything -Werror=implicit-function-declaration -ferror-limit=0)\n')
     w.write('# cmake -DDOTR_ORACLE=ON: every native function first calls lane R\'s differential (gen/oracle.py)\n'
             'if(DOTR_ORACLE)\n  target_compile_definitions(dotr_game_raw PRIVATE DOTR_ORACLE)\nendif()\n')
     # C-library names that clash with the PC C runtime get a ps2_ prefix in the objects (not in the source:
