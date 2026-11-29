@@ -48,24 +48,23 @@ Environment variables for digging (all `DOTR_*`; grep `getenv` for the full list
 write watch on PS2 memory, logs each writer), `DOTR_REPORT_AT=<field>` / `DOTR_CRASH_AT=<field>` (test report /
 crash), `DOTR_GAME_PROFILE`, `DOTR_GS_CENSUS`, `DOTR_TRACE_GFX`, `DOTR_SND_TRACE`, `DOTR_IOP_TRACE`, `DOTR_FP_TRACE`.
 
-## Slow battle animations (open)
+## Measuring battle animations
 
 `DOTR_ANIM_SWEEP=<from>-<to>` or `=<n>,<n>,...` with `DOTR_RENDERER=gpu` plays card list entries' battle animations
-and writes `Logs\DotR-PC-animsweep-*.csv` (frame times, VU1, float traps). Measure stalls alone and at normal pacing
-(`--boot --headless`, no `--fast`): with `--fast`, or several runs at once, the CPU races ahead of the GPU and the
-worst frames are inflated many times. `DOTR_PROFILE=1` keeps fields over 100 ms apart and samples the GS worker thread
-too; `DOTR_GPU_STATS=2` logs each field's primitives, pixels and GPU time (draws, CLUT loads, uploads, texture copies).
+and writes `Logs\DotR-PC-animsweep-*.csv` (frame times, VU1, float traps). For frame times, run alone and at normal
+pacing (`--boot --headless`, no `--fast`) with nothing else using the GPU (`nvidia-smi` near 0% beforehand): with
+`--fast`, several runs at once, or a game or video on the same GPU, the worst frames come out many times too long.
+`DOTR_PROFILE=1` keeps fields over 100 ms apart and samples the GS worker thread too; `DOTR_GPU_STATS=2` logs each
+field's primitives and pixels (and GPU timestamps, which also count time the GPU waits for commands: compare frame
+times, not those). For the GPU renderer's own speed, capture a frame (`DOTR_REPORT_AT=<field>` writes a report with
+`gs-capture.gcap`) and replay it: `DOTR_RENDERER=gpu DOTR_REPLAY_LOOPS=15 gfxreplay <capture> out.bmp` (GPU time per
+frame), `DOTR_GPU_CHECK=1 gfxreplay ...` (the GPU against the exact renderer).
 
-Measured at normal pacing (November 2026): Rhaimundos of the Red Sword (worst ~1 s, average 95 ms a frame), Pumpking the
-King of Ghosts (~1 s), Hoshiningen (~0.7 s, not every run) and Space Megatron (~0.24 s, average 40 ms) are GPU-bound:
-the game thread waits at the vblank for the GS worker, which waits on D3D. Their heavy fields shade 46-150 million
-pixels (Rhaimundos: ~2,000 blended sprites averaging 260x260 into the 16-bit frame buffer), where the GPU renderer's
-per-pixel shader with ROV manages about 1 Gpixel/s. Space Megatron, 1,000 fields: draws 2.7 s of GPU time, uploads
-1.4 s (about 37 small dispatches a field, mostly the GPU draining), CLUT loads 0.6 s, texture copies 0.4 s.
-Tried without gain: skipping unused double attributes, unrolled attribute arrays, arithmetic swizzles instead of
-constant tables, one atomic for 16-bit writes, no flush before uploads the batch does not touch. Likely directions:
-batch each field's CLUT loads and uploads into a few dispatches; specialised (smaller) pixel shader variants for the
-common states; check the GPU-and-exact picture test after each.
+November 2026, GTX 1660, quiet machine: every monster animation's worst frame is under about 105 ms and the averages
+are 33-46 ms. The heaviest drawing (Rhaimundos of the Red Sword: ~2,000 blended sprites, ~140 million pixels in one
+field) replays in 37 ms on the GPU renderer. The slowest averages (Fiend's Hand, Gear Golem, Aqua Dragon, Two-Headed
+King Rex: 43-46 ms) are CPU-bound, mostly VU1 (up to 61 ms in a frame); the GPU is under 50% busy. Earlier reports of
+0.2-1 s stalls on Space Megatron, Rhaimundos, Pumpking and Hoshiningen were other programs on the GPU.
 
 ## Logs and reports
 
