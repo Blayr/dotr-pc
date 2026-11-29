@@ -479,6 +479,13 @@ with open(os.path.join(inc, 'port.h'), 'w', newline='\n') as w:
             'void rt_dialog_drawn(void);\n')
     w.write('/* the EE FPU\'s add (rounds toward zero) where the PC\'s rounding changes the game (runtime/eefloat.c, '
             'rules.json) */\nfloat ee_add_rz(float a, float b);\n')
+    w.write('/* a float division with the EE FPU\'s result for a zero divisor (+-FLT_MAX, the operands\' signs) and no '
+            'trap (gen/fdiv.py rewrites a / b; runtime/eefloat.c gave the same through a trap per division) */\n'
+            'static __inline float ee_fdiv(float a, float b)\n{\n'
+            '    if (b == 0.0f) {\n'
+            '        union { float f; unsigned u; } x, y, r;\n'
+            '        x.f = a; y.f = b; r.u = ((x.u ^ y.u) & 0x80000000u) | 0x7F7FFFFFu;\n'
+            '        return r.f;\n    }\n    return a / b;\n}\n')
     w.write('/* the marker build (PORTER_SLACK_MARK=1, gen/stackslack.py): packet readers check what they read '
             '(runtime/slackmark.c) */\nvoid rt_mark_prim(const void *prim, void *ret);\n'
             'void rt_mark_node(const void *header, void *ret);\n')
@@ -972,6 +979,10 @@ crt_rename |= set(n for n in seen if not n.startswith('D_') and '__' not in n)
 with open(os.path.join(O, 'renames.txt'), 'w', newline='\n') as w:
     for n in sorted(crt_rename): w.write('_%s _ps2_%s\n' % (n, n))
 
+# float divisions without the trap: clang says which divisions are float ones (gen/fdiv.py)
+import fdiv
+fdiv_stats = fdiv.rewrite(O)
+
 report = {
     'commit': open(os.path.join(D, 'COMMIT')).read().strip(),
     'game_files': len(game_files), 'libc_files': len(libc_files), 'sony_files_replaced': len(sony_files),
@@ -981,6 +992,7 @@ report = {
     'crt_renamed': len(crt_rename), 'data_symbols': len(seen), 'functab': len(rows),
 }
 if mod_stats: report['modules'] = mod_stats
+report.update(fdiv_stats)
 json.dump(report, open(os.path.join(O, 'report.json'), 'w'), indent=1)
 open(os.path.join(O, 'remapped.txt'), 'w').write('\n'.join(remapped) + '\n')
 open(os.path.join(O, 'asm_functions.txt'), 'w').write(
