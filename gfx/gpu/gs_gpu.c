@@ -69,6 +69,61 @@ static int st_on = -1;
 static double st_now(void) { LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); return (double)t.QuadPart * 1000.0 / (double)f.QuadPart; }
 #define ST_BEGIN double st_t0 = st_on ? st_now() : 0
 #define ST_END(k) do { if (st_on) { st_ms[k] += st_now() - st_t0; st_n[k]++; } } while (0)
+/* DOTR_GPU_STATS=2: also one line per field: primitives (the pixels of their bounding boxes and of the primitives
+ * themselves), draw batches and the worker's ms in their D3D calls, upload pixels, CLUT loads, and GPU time from
+ * timestamp queries: the draws, and the rest (CLUT loads, uploads, texture copies; their totals by kind at the
+ * 1000-field reports). A field over 20 million box pixels also gets its primitives by frame buffer and kind.
+ * The GPU times are read back a few batches late, so they land in a later field when the GPU is behind. */
+static unsigned long long fs_area, fs_tri_area, fs_big;
+static unsigned fs_prims, fs_batches, fs_clut, fs_up;
+static double fs_flush_ms, fs_gpu_ms, fs_gpu_other_ms, fs_gpu_k[4];
+#define TQ_N 256
+static struct { ID3D11Query *disj, *t0, *t1; int kind; } tq[TQ_N];
+static unsigned tq_head, tq_tail;
+static void tq_poll(void)
+{
+    while (tq_tail != tq_head) {
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+        UINT64 a, b;
+        unsigned i = tq_tail % TQ_N;
+        if (ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)tq[i].disj, &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) break;
+        if (ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)tq[i].t0, &a, sizeof a, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) break;
+        if (ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)tq[i].t1, &b, sizeof b, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) break;
+        if (!dj.Disjoint && dj.Frequency) {
+            double ms = (double)(b - a) * 1000.0 / (double)dj.Frequency;
+            if (tq[i].kind) fs_gpu_other_ms += ms; else fs_gpu_ms += ms;
+            fs_gpu_k[tq[i].kind & 3] += ms;
+        }
+        tq_tail++;
+    }
+}
+static int tq_begin(int kind)
+{
+    unsigned i = tq_head % TQ_N;
+    D3D11_QUERY_DESC qd;
+    tq_poll();
+    if (tq_head - tq_tail >= TQ_N) return -1;
+    qd.MiscFlags = 0;
+    if (!tq[i].disj) {
+        qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+        if (FAILED(ID3D11Device_CreateQuery(dev, &qd, &tq[i].disj))) return -1;
+        qd.Query = D3D11_QUERY_TIMESTAMP;
+        if (FAILED(ID3D11Device_CreateQuery(dev, &qd, &tq[i].t0)) || FAILED(ID3D11Device_CreateQuery(dev, &qd, &tq[i].t1))) return -1;
+    }
+    tq[i].kind = kind;
+    ID3D11DeviceContext_Begin(ctx, (ID3D11Asynchronous *)tq[i].disj);
+    ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)tq[i].t0);
+    return (int)i;
+}
+static void tq_end(int i)
+{
+    if (i < 0) return;
+    ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)tq[i].t1);
+    ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)tq[i].disj);
+    tq_head++;
+}
+static struct { u32 key, n, tme, abe; unsigned long long area; } fs_tgt[16];   /* by frame buffer and kind */
+static int fs_ntgt;
 
 static ID3D11Buffer *make_buffer(UINT bytes, UINT bind, UINT misc, D3D11_USAGE usage, UINT cpu, UINT stride)
 {
@@ -123,10 +178,26 @@ void gs_gpu_stats_field(void)
 {
     static unsigned fields;
     if (st_on > 0 && ++fields % 1000 == 0) { hw_log(2, "gpu stats after %u fields:", fields); stats_log(); }
+    if (st_on == 2) {
+        hw_log(2, "gpu field %u: %u primitives, %llu pixels, %u batches (%.1f ms), %u upload pixels, %u CLUT loads; "
+               "%llu pixels in the primitives themselves, %llu primitives over 100000 box pixels; GPU %.1f ms; GPU other %.1f ms", 
+               fields, fs_prims, fs_area, fs_batches, fs_flush_ms, fs_up, fs_clut, fs_tri_area, fs_big, fs_gpu_ms,
+               fs_gpu_other_ms);
+        if (fs_area > 20000000ull) {
+            int t;
+            for (t = 0; t < fs_ntgt; t++)
+                hw_log(2, "gpu field %u:   fbp %u fbw %u psm %u kind %u: %u primitives (%u textured, %u blended), %llu pixels",
+                       fields, fs_tgt[t].key & 0x3FFF, (fs_tgt[t].key >> 14) & 63, fs_tgt[t].key >> 22,
+                       (fs_tgt[t].key >> 20) & 3, fs_tgt[t].n, fs_tgt[t].tme, fs_tgt[t].abe, fs_tgt[t].area);
+        }
+        fs_ntgt = 0;
+        fs_prims = fs_batches = fs_clut = fs_up = 0; fs_area = fs_tri_area = fs_big = 0; fs_flush_ms = 0; fs_gpu_ms = 0; fs_gpu_other_ms = 0;
+    }
 }
 
 static void stats_log(void)
 {
+    if (st_on == 2) hw_log(2, "gpu stats: GPU ms: draws %.0f, CLUT loads %.0f, uploads %.0f, texture copies %.0f", fs_gpu_k[0], fs_gpu_k[1], fs_gpu_k[2], fs_gpu_k[3]);
     if (st_on > 0) {
         int k;
         for (k = 0; k < ST_N; k++) hw_log(2, "gpu stats: %-15s %8u calls %9.1f ms", st_name[k], st_n[k], st_ms[k]);
@@ -136,7 +207,12 @@ static void stats_log(void)
 
 void gs_gpu_shutdown(void)
 {
+    int q;
     stats_log();
+    for (q = 0; q < TQ_N; q++) {
+        RELEASE(tq[q].disj, ID3D11Query); RELEASE(tq[q].t0, ID3D11Query); RELEASE(tq[q].t1, ID3D11Query);
+    }
+    tq_head = tq_tail = 0;
     RELEASE(prim_srv, ID3D11ShaderResourceView); RELEASE(clut_srv, ID3D11ShaderResourceView); RELEASE(tmem_srv, ID3D11ShaderResourceView);
     RELEASE(prim_buf, ID3D11Buffer); RELEASE(clut_buf, ID3D11Buffer); RELEASE(tmem, ID3D11Buffer);
     RELEASE(vs_draw, ID3D11VertexShader); RELEASE(ps_draw, ID3D11PixelShader); RELEASE(rs_draw, ID3D11RasterizerState);
@@ -254,6 +330,7 @@ int gs_gpu_init(void)
         goto fail;
     gs_gpu_on = 1;
     st_on = getenv("DOTR_GPU_STATS") != NULL;
+    if (st_on && getenv("DOTR_GPU_STATS")[0] == '2') st_on = 2;
     hw_log(2, "gpu: GS memory on the GPU (triangle pixels %s)", gpu_stepping_direct() ? "evaluated directly" : "stepped as the exact renderer");
     return 1;
 fail:
@@ -309,7 +386,11 @@ static void tmem_sync(u32 lo, u32 hi)
         {
         ST_BEGIN;
         box.left = b * 256; box.right = (e + 1) * 256; box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
-        ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)tmem, 0, b * 256, 0, 0, (ID3D11Resource *)mem, 0, &box);
+        {
+            int tqi = st_on == 2 ? tq_begin(3) : -1;
+            ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)tmem, 0, b * 256, 0, 0, (ID3D11Resource *)mem, 0, &box);
+            tq_end(tqi);
+        }
         ST_END(ST_TSYNC);
         }
         memset(tdirty + b, 0, e - b + 1);
@@ -348,10 +429,15 @@ void gs_gpu_clut_load(u32 cbp, u32 cpsm, u32 csm, u32 csa, u32 n, u32 cbw, u32 c
     ID3D11DeviceContext_CSSetConstantBuffers(ctx, 0, 1, &cbuf);
     ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 1, &mem_srv);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 1, &clut_uav, NULL);
-    ID3D11DeviceContext_Dispatch(ctx, 4, 1, 1);
+    {
+        int tqi = st_on == 2 ? tq_begin(1) : -1;
+        ID3D11DeviceContext_Dispatch(ctx, 4, 1, 1);
+        tq_end(tqi);
+    }
     ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 1, &nu, NULL);
     ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 1, &ns);
     ST_END(ST_CLUT);
+    if (st_on == 2) fs_clut++;
     }
     clut_cur = clut_next;
     clut_next = (clut_next + 1) % CLUT_SLOTS;
@@ -389,6 +475,20 @@ void gs_gpu_add_prim(const gpu_prim *p, u32 tex_lo, u32 tex_hi, const u32 *wlo, 
     int i, j;
     u64 key;
     if (!gs_gpu_on) return;
+    if (st_on == 2) {
+        unsigned long long ar = (unsigned long long)(p->x1 > p->x0 ? p->x1 - p->x0 : 0) * (p->y1 > p->y0 ? p->y1 - p->y0 : 0);
+        u32 tk = p->fbp | (p->fbw << 14) | ((u32)p->kind << 20) | ((u32)p->fpsm << 22);
+        int t;
+        fs_prims++; fs_area += ar;
+        if (p->kind == 0) {   /* the triangle's own area (vertices in 1/16 pixel) */
+            double cx = (double)(p->v[1].x - p->v[0].x) * (p->v[2].y - p->v[0].y) - (double)(p->v[2].x - p->v[0].x) * (p->v[1].y - p->v[0].y);
+            fs_tri_area += (unsigned long long)((cx < 0 ? -cx : cx) / 512.0);
+        } else fs_tri_area += ar;
+        if (ar > 100000) fs_big++;
+        for (t = 0; t < fs_ntgt && fs_tgt[t].key != tk; t++) ;
+        if (t == fs_ntgt && fs_ntgt < 16) { fs_tgt[t].key = tk; fs_tgt[t].n = fs_tgt[t].tme = fs_tgt[t].abe = 0; fs_tgt[t].area = 0; fs_ntgt++; }
+        if (t < 16) { fs_tgt[t].n++; fs_tgt[t].area += ar; fs_tgt[t].tme += p->tme != 0; fs_tgt[t].abe += p->abe != 0; }
+    }
     if (p->tme) tmem_sync(tex_lo, tex_hi);   /* it samples memory as it is now, as the exact renderer does */
     key = (u64)p->fbp | ((u64)p->fbw << 14) | ((u64)p->fpsm << 20) | ((u64)p->zbp << 26) | ((u64)p->zpsm << 40) |
           ((u64)(p->zte && !p->zmsk) << 46);
@@ -488,7 +588,11 @@ void gs_gpu_flush(void)
     ID3D11DeviceContext_RSSetState(ctx, rs_draw);
     ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
     ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessViews(ctx, 0, NULL, NULL, 0, 1, &mem_uav, NULL);
-    ID3D11DeviceContext_Draw(ctx, (UINT)nbatch * 6, 0);
+    {
+        int tqi = st_on == 2 ? tq_begin(0) : -1;
+        ID3D11DeviceContext_Draw(ctx, (UINT)nbatch * 6, 0);
+        tq_end(tqi);
+    }
     prim_pos += nbatch;
     ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessViews(ctx, 0, NULL, NULL, 0, 1, &nuav, NULL);
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 3, nsrv);
@@ -496,6 +600,7 @@ void gs_gpu_flush(void)
     nbatch = 0;
     clut_used = 0;
     ST_END(ST_FLUSH);
+    if (st_on == 2) { fs_batches++; fs_flush_ms += st_now() - st_t0; }
     }
 }
 
@@ -608,9 +713,14 @@ void gs_gpu_upload(u32 dbp, u32 dbw, u32 dpsm, u32 dsax, u32 dsay, u32 rrw, u32 
     ID3D11DeviceContext_CSSetConstantBuffers(ctx, 0, 1, &cbuf);
     ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 1, &vals_srv);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 1, &mem_uav, NULL);
-    ID3D11DeviceContext_Dispatch(ctx, (count + 63) / 64, 1, 1);
+    {
+        int tqi = st_on == 2 ? tq_begin(2) : -1;
+        ID3D11DeviceContext_Dispatch(ctx, (count + 63) / 64, 1, 1);
+        tq_end(tqi);
+    }
     unbind_cs();
     ST_END(ST_UPLOAD);
+    if (st_on == 2) fs_up += count;
     }
 }
 

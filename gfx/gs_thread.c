@@ -40,6 +40,7 @@ static CONDITION_VARIABLE cv_work = CONDITION_VARIABLE_INIT, cv_done = CONDITION
 static HANDLE worker;
 
 int gs_on_worker(void) { return t_worker; }
+void *gs_thread_handle(void) { return worker; }   /* runtime/prof.c samples it too */
 
 u32 gif_write_back(int path, const qword *q, u32 nq);   /* gif.c: the worker's side of a write */
 
