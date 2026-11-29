@@ -1,7 +1,7 @@
 /*
  * The animation sweep: every monster's battle animation, one after another, measured.
  *
- *   set DOTR_ANIM_SWEEP=<from>-<to>
+ *   set DOTR_ANIM_SWEEP=<from>-<to>      (or a list, <n>,<n>,...: those entries, in that order)
  *   DotR.exe --boot --headless --fast --shots 100000000 --iso <disc>      (DOTR_RENDERER=gpu: as the window draws)
  *
  * The game boots into its 3D battle preview (mode 5, as the developer menu's "3D battle" sets it up: both deck
@@ -79,6 +79,7 @@ enum { S_OFF, S_WAIT_MODE, S_PRESET, S_LOAD, S_READY, S_RUN, S_DONE };
 #define LOAD_MAX 900         /* frames to wait for a model */
 #define RUN_MAX  1800        /* frames an attack may take */
 
+static int list[1024], nlist, li;   /* DOTR_ANIM_SWEEP as a list (nlist 0: the range from-to) */
 static int st = -1, from, to, n, wait, aslot, dslot, done_frames;
 static FILE *csv;
 static double t_last, worst, sum, vu1_0, vg0, vu1_max;
@@ -106,8 +107,14 @@ static int is_monster(int number)
 static void start_card(void)
 {
     void *q;
-    while (n <= to && !is_monster(n)) n++;
-    if (n > to) { st = S_DONE; return; }
+    if (nlist) {
+        while (li < nlist && !is_monster(list[li])) li++;
+        if (li >= nlist) { st = S_DONE; return; }
+        n = list[li];
+    } else {
+        while (n <= to && !is_monster(n)) n++;
+        if (n > to) { st = S_DONE; return; }
+    }
     q = SzDuel_GetCardInfo(-1, aslot);
     if (q) {
         U_CARD(q) = (uint16_t)SzDuel_Xax2New(n);
@@ -142,7 +149,7 @@ static void finish_card(const char *how)
     }
     hw_log(2, "animsweep: n %d %s: %s, %u frames, worst %.1f ms, average %.1f ms, float traps %u", n, name, how, frames,
            worst, avg, traps);
-    n++;
+    if (nlist) li++; else n++;
     st = S_PRESET;
 }
 
@@ -152,10 +159,23 @@ void animsweep_tick(void)
     if (st == S_OFF) return;
     if (st < 0) {
         const char *e = getenv("DOTR_ANIM_SWEEP");
-        if (!e || sscanf(e, "%d-%d", &from, &to) != 2 || from < 0 || to < from) { st = S_OFF; return; }
-        n = from;
+        if (e && strchr(e, ',')) {
+            const char *c = e;
+            while (*c && nlist < (int)(sizeof list / sizeof list[0])) {
+                int v = atoi(c);
+                if (v >= 0) list[nlist++] = v;
+                c = strchr(c, ',');
+                if (!c) break;
+                c++;
+            }
+            if (!nlist) { st = S_OFF; return; }
+            hw_log(2, "animsweep: the battle animations of %d listed card list entries", nlist);
+        } else {
+            if (!e || sscanf(e, "%d-%d", &from, &to) != 2 || from < 0 || to < from) { st = S_OFF; return; }
+            n = from;
+            hw_log(2, "animsweep: the battle animations of card list entries %d-%d", from, to);
+        }
         st = S_WAIT_MODE;
-        hw_log(2, "animsweep: the battle animations of card list entries %d-%d", from, to);
     }
     now = rt_seconds();
     switch (st) {
