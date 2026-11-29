@@ -104,17 +104,52 @@ def plain(n):
 FMAX_CALLS = {'func_001018E0', 'ShFx_GetDrawSize', 'ee_fdiv'}   # ee_fdiv: a second run over its own output
 
 
-def may_be_fmax(n):
+def strip(n):
     while n.get('kind') in ('ImplicitCastExpr', 'ParenExpr'):
         n = n['inner'][0]
-    if n.get('kind') == 'BinaryOperator' and n.get('opcode') == '/' and ftype(n) == 'float':
+    return n
+
+
+def may_be_fmax(n, fvars=frozenset()):
+    """n can be +-FLT_MAX: a float division, a sum with one, a call in FMAX_CALLS, or a variable in fvars"""
+    n = strip(n)
+    k = n.get('kind')
+    if k == 'BinaryOperator' and n.get('opcode') == '/' and ftype(n) == 'float':
         return True
-    if n.get('kind') == 'CallExpr' and n.get('inner'):
-        c = n['inner'][0]
-        while c.get('kind') in ('ImplicitCastExpr', 'ParenExpr'):
-            c = c['inner'][0]
+    if k == 'BinaryOperator' and n.get('opcode') in ('+', '-') and ftype(n) == 'float':
+        return any(may_be_fmax(i, fvars) for i in n.get('inner', []))   # ShFx_Spline's sample: h can be 0
+    if k == 'CallExpr' and n.get('inner'):
+        c = strip(n['inner'][0])
         return c.get('kind') == 'DeclRefExpr' and c.get('referencedDecl', {}).get('name') in FMAX_CALLS
+    if k == 'DeclRefExpr':
+        return n.get('referencedDecl', {}).get('id') in fvars
     return False
+
+
+def fmax_vars(fn):
+    """The float variables a function assigns something that can be +-FLT_MAX (r = size / (depth / 256) in Warrior of
+    Tradition: then 2.4f * r overflowed, 12,800 traps an attack)."""
+    fvars, nodes = set(), []
+
+    def collect(o):
+        if isinstance(o, dict):
+            if o.get('kind') in ('BinaryOperator', 'CompoundAssignOperator', 'VarDecl'): nodes.append(o)
+            for v in o.values(): collect(v)
+        elif isinstance(o, list):
+            for v in o: collect(v)
+    collect(fn)
+    for _ in range(4):
+        n0 = len(fvars)
+        for o in nodes:
+            if o['kind'] == 'VarDecl':
+                if o.get('init') and o.get('inner') and ftype(o) == 'float' and may_be_fmax(o['inner'][0], fvars):
+                    fvars.add(o['id'])
+            elif ftype(o) == 'float' and len(o.get('inner', [])) == 2 and o.get('opcode') in ('=', '/='):
+                lhs = strip(o['inner'][0])
+                if lhs.get('kind') == 'DeclRefExpr' and (o['opcode'] == '/=' or may_be_fmax(o['inner'][1], fvars)):
+                    fvars.add(lhs.get('referencedDecl', {}).get('id'))
+        if len(fvars) == n0: break
+    return fvars
 
 
 # float -> unsigned 32-bit: clang converts with two cvttss2si, one of x and one of x - 2^31, and picks one; the other
@@ -139,8 +174,12 @@ def edits_of(t, main, data):
         if not ('/' + (b.get('_file') or '').replace('\\', '/')).endswith('/' + main): return None
         return b['offset'], e['offset'] + e.get('tokLen', 0)
 
+    fvars = [frozenset()]
+
     def walk(o):
         if isinstance(o, dict):
+            if o.get('kind') == 'FunctionDecl' and o.get('inner'):
+                fvars[0] = frozenset(fmax_vars(o))
             if o.get('kind') in ('BinaryOperator', 'CompoundAssignOperator') and o.get('opcode') in ('/', '/=') \
                     and ftype(o) == 'float' and len(o.get('inner', [])) == 2:
                 s, l, r = span(o['range']), span(o['inner'][0]['range']), span(o['inner'][1]['range'])
@@ -153,7 +192,7 @@ def edits_of(t, main, data):
                 else:
                     found.append([s[0], s[1], l[0], l[1], r[0], r[1], o['opcode']])
             elif o.get('kind') == 'BinaryOperator' and o.get('opcode') == '*' and ftype(o) == 'float' \
-                    and len(o.get('inner', [])) == 2 and any(may_be_fmax(i) for i in o['inner']):
+                    and len(o.get('inner', [])) == 2 and any(may_be_fmax(i, fvars[0]) for i in o['inner']):
                 s, l, r = (span(o['range'], True), span(o['inner'][0]['range'], True),
                            span(o['inner'][1]['range'], True))
                 if s and l and r and l[0] == s[0] and r[1] == s[1] and data[l[1]:r[0]].strip() == b'*':
