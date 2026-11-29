@@ -212,6 +212,124 @@ extern volatile unsigned vu1_interp_runs;                         /* gfx/vu1x/vu
 void report_prune(const char *folder, const char *pattern, int keep, int dirs);
 void prof_field(double wall_ms);                    /* runtime/prof.c */
 void boardwatch_field(int mode);                    /* runtime/boardwatch.c */
+/* ---- the issues log ------------------------------------------------------------------------------------------
+ * Logs\DotR-PC-issues.txt next to the exe, kept across sessions (over 2 MB it moves to DotR-PC-issues.old.txt):
+ * one short entry for every problem the game notices, so they are easy to find and fix later. Slow stretches
+ * (the game thread near its limit for 2 s or more), float-trap bursts (thousands a second, with the instruction
+ * that traps most, named from dotr.pdb), VU1 programs falling back to the interpreter, the board watch (BUG-2) and
+ * every report folder (F12, crash, hang, leader). Each entry: the time, the field, what happened, the scene. */
+static FILE *g_issues;
+static void first_line(const char *what, char *out, int cap);
+void crash_where(uintptr_t a, char *out, int n);             /* runtime/crash.c */
+uintptr_t ee_fp_top_site(unsigned *n);                         /* runtime/eefloat.c */
+
+static void issue_v(const char *fmt, va_list ap)
+{
+    static int opened;
+    char buf[3000];
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    if (!opened) {
+        char path[MAX_PATH], old[MAX_PATH], exe[MAX_PATH], *e;
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        opened = 1;
+        GetModuleFileNameA(NULL, exe, MAX_PATH);
+        e = strrchr(exe, '\\');
+        if (e) e[1] = 0;
+        snprintf(path, sizeof path, "%sLogs", exe);
+        CreateDirectoryA(path, NULL);
+        snprintf(path, sizeof path, "%sLogs\\DotR-PC-issues.txt", exe);
+        snprintf(old, sizeof old, "%sLogs\\DotR-PC-issues.old.txt", exe);
+        if (GetFileAttributesExA(path, GetFileExInfoStandard, &a) && (a.nFileSizeHigh || a.nFileSizeLow > (2u << 20))) {
+            DeleteFileA(old);
+            MoveFileA(path, old);
+        }
+        g_issues = fopen(path, "a");
+        if (g_issues)
+            fprintf(g_issues, "\n=== session of %04d-%02d-%02d %02d:%02d:%02d (its logs: Logs\\DotR-PC-*-%04d-%02d-%02d_%02d-%02d-*)\n",
+                    t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    }
+    if (!g_issues) return;
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    fprintf(g_issues, "%02d:%02d:%02d field %-7u %s\n", t.wHour, t.wMinute, t.wSecond, rt_vblanks(), buf);
+    fflush(g_issues);
+}
+
+static void issue(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    issue_v(fmt, ap);
+    va_end(ap);
+}
+
+/* for other files (runtime/boardwatch.c) */
+void issue_note(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    issue_v(fmt, ap);
+    va_end(ap);
+}
+
+/* once a second from perf_field: a slow or trap-heavy stretch is followed and written when it ends */
+static void issues_second(int mode, double at, double busy, unsigned traps, double vu1, double gs, double rest,
+                          double worst_ms, unsigned interp, const char *mod)
+{
+    static struct {
+        int on, secs;
+        double at, busy, vu1, gs, rest, worst;
+        unsigned field, traps, site_n;
+        char scene[400], mods[80], site[400];
+    } st;
+    static int interp_told;
+    unsigned site_n;
+    uintptr_t site = ee_fp_top_site(&site_n);
+    /* not under --fast or the fast-forward key: the game runs flat out there by design */
+    int bad = mode > 0 && !rt_fast && !rt_fast_forward && (busy > 0.75 || traps > 3000);
+    if (interp && interp_told < 5) {
+        char sc[400];
+        interp_told++;
+        first_line("VU1 programs ran in the interpreter", sc, sizeof sc);
+        issue("VU1 INTERPRETER: %u programs this second (VU1 micro memory other than the translated image): %s", interp, sc);
+    }
+    if (bad) {
+        if (!st.on) {
+            memset(&st, 0, sizeof st);
+            st.on = 1;
+            st.at = at;
+            st.field = rt_vblanks();
+            first_line("", st.scene, sizeof st.scene);
+        }
+        st.secs++;
+        if (busy > st.busy) st.busy = busy;
+        if (vu1 > st.vu1) st.vu1 = vu1;
+        if (gs > st.gs) st.gs = gs;
+        if (rest > st.rest) st.rest = rest;
+        if (worst_ms > st.worst) st.worst = worst_ms;
+        if (traps > st.traps) {
+            st.traps = traps;
+            if (site) { crash_where(site, st.site, sizeof st.site); st.site_n = site_n; }
+        }
+        if (mod && *mod && !strstr(st.mods, mod) && strlen(st.mods) + strlen(mod) + 2 < sizeof st.mods) {
+            if (st.mods[0]) strcat(st.mods, " ");
+            strcat(st.mods, mod);
+        }
+        return;
+    }
+    if (!st.on) return;
+    st.on = 0;
+    if (st.secs < 2 && st.traps <= 3000) return;   /* one busy second: a load or a scene change */
+    issue("%s for %d s from %.0f s into the session (fields %u-%u),%s", st.traps > 3000 ? "FLOAT TRAPS" : "SLOW", st.secs,
+          st.at, st.field, rt_vblanks(), st.scene);
+    issue("    game thread up to %.0f%% busy, slowest field %.0f ms; per field at worst: VU1 %.1f ms, the rest %.1f ms "
+          "(graphics on the worker %.1f ms); modules %s", st.busy * 100.0, st.worst, st.vu1, st.rest, st.gs,
+          st.mods[0] ? st.mods : "-");
+    if (st.traps)
+        issue("    float traps up to %u a second%s%s (each one a Windows exception; runtime/eefloat.c)", st.traps,
+              st.site[0] ? ", most at " : "", st.site);
+}
+
 static FILE *g_perf;
 static void perf_field(unsigned long long cpu_us, double wall_s, int mode, int turn)
 {
@@ -264,6 +382,12 @@ static void perf_field(unsigned long long cpu_us, double wall_s, int mode, int t
         proc = ((unsigned long long)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((unsigned long long)u.dwHighDateTime << 32 | u.dwLowDateTime);
         K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm);
         GetProcessHandleCount(GetCurrentProcess(), &handles);
+        {
+            double game = (double)(cpu_us - cpu0) / 1000.0 / n, vu1 = (gfx_t_vu1 - tv0 - (gfx_t_gif_in_vu1 - tgv0)) / n;
+            issues_second(mode, wall_s - t0, (double)(cpu_us - cpu0) / 1000.0 / ((wall_s - sec0) * 1000.0),
+                          (ee_fp_traps_game - fpg0) + (ee_fp_traps_other - fpo0), vu1, (gfx_t_gif - tg0) / n, game - vu1,
+                          max_wall * 1000.0, vu1_interp_runs - vi0, mod);
+        }
         fprintf(g_perf, "%.1f,%u,%d,%d,%s,%u,%.2f,%.1f,%.2f,%.1f,%.2f,%.0f,%u,%lu,%u,%u,%.2f,%.2f,%.2f,%u\n", wall_s - t0, rt_vblanks(), mode, turn,
                 mod && *mod ? mod : "-", n, (double)(cpu_us - cpu0) / 1000.0 / n, max_cpu / 1000.0,
                 (wall_s - sec0) * 1000.0 / n, max_wall * 1000.0, (gs_gpu_wait_ms - gpu0) / n,
@@ -457,6 +581,8 @@ static void report_make(const char *kind, const char *why, const char *callpath,
     snprintf(path, MAX_PATH, "%s\\REPORT.txt", dir);
     first_line(why, line, sizeof line);
     hw_log(0, "report: %s -> %s", line, dir);
+    issue("REPORT (%s): %s", kind, line);
+    issue("    folder: %s", dir);
     if ((f = fopen(path, "w")) != NULL) {
         const char *mod = rc_current_module();
         int m = game_mode();

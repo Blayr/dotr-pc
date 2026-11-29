@@ -28,6 +28,31 @@ static struct { uintptr_t lo, hi; } g_extra[8];    /* more code under the EE rul
 static int g_nextra;
 volatile unsigned ee_fp_traps_game, ee_fp_traps_other;   /* traps handled: EE result written / re-run x86 style */
 
+/* where the traps happen (the issues log names the busiest place when they come in thousands a second): the
+ * faulting instructions since the last ee_fp_top_site, on the game thread */
+static struct { uintptr_t eip; unsigned n; } g_sites[64];
+static int g_nsites;
+static void site_note(uintptr_t eip)
+{
+    int i;
+    for (i = 0; i < g_nsites; i++)
+        if (g_sites[i].eip == eip) { g_sites[i].n++; return; }
+    if (g_nsites < 64) { g_sites[g_nsites].eip = eip; g_sites[g_nsites++].n = 1; }
+}
+
+/* the instruction that trapped most since the last call (0 if none), its count in *n; the table starts again */
+uintptr_t ee_fp_top_site(unsigned *n)
+{
+    int i, best = -1;
+    uintptr_t eip = 0;
+    for (i = 0; i < g_nsites; i++)
+        if (best < 0 || g_sites[i].n > g_sites[best].n) best = i;
+    *n = 0;
+    if (best >= 0) { eip = g_sites[best].eip; *n = g_sites[best].n; }
+    g_nsites = 0;
+    return eip;
+}
+
 /* code outside the function table that runs EE maths too: lane R's translated modules and its interpreter */
 void ee_float_add_code(uintptr_t lo, uintptr_t hi)
 {
@@ -189,6 +214,7 @@ int ee_float_exception(EXCEPTION_POINTERS *e)
         code == EXCEPTION_FLT_DIVIDE_BY_ZERO ||
         code == EXCEPTION_FLT_INVALID_OPERATION || code == EXCEPTION_FLT_OVERFLOW) {
         *mxcsr &= ~MXCSR_FLAGS;
+        site_note(c->Eip);
         if (g_trace) {                      /* DOTR_FP_TRACE=1: each place once */
             static uintptr_t seen[512];
             int i;

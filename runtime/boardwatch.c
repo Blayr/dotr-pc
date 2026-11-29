@@ -26,6 +26,7 @@
 
 void crash_where(uintptr_t a, char *out, int n);              /* runtime/crash.c */
 void report_event(const char *kind, const char *why, const char *callpath);   /* runtime/report.c */
+void issue_note(const char *fmt, ...);                         /* runtime/report.c: Logs\DotR-PC-issues.txt */
 const char *rc_current_module(void);
 
 static volatile int g_arm, g_armed;
@@ -181,6 +182,10 @@ void boardwatch_field(int mode)
             char *line = msg, *nl;
             hw_log(0, "boardwatch: the board disagrees with the units at frame %u (turn %u, module %s):", rt_vblanks(),
                    U8(DUEL + 0xD53), rc_current_module() ? rc_current_module() : "none");
+            nl = strchr(msg, '\n');
+            issue_note("BOARD WATCH: the board disagrees with the units (turn %u, module %s):%.*s (the full board: DotR-PC.log)",
+                       U8(DUEL + 0xD53), rc_current_module() ? rc_current_module() : "none",
+                       nl ? (int)(nl - msg) : (int)strlen(msg), msg);
             while (*line) {
                 nl = strchr(line, '\n');
                 if (nl) *nl = 0;
