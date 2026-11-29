@@ -20,6 +20,10 @@ clamped; ShFx_GetDrawSize at a depth of 0 gave Temple of Skulls' attack 143,000 
 
 A float converted to a 32-bit unsigned integer, by a cast or implicitly, becomes `ee_f2u(x)` (see U32 below).
 
+In the functions in SAT_FUNCS every float product, sum and difference (and `*=`, `+=`, `-=` of a plain float) becomes
+ee_fmul / ee_fadd / ee_fsub: there the +-FLT_MAX comes through memory (a normalized zero vector, a table filled
+earlier), which the rules above cannot follow.
+
     py gen/fdiv.py [gen/out]     (porter.py runs it on its output)
 """
 import json, os, subprocess, sys
@@ -96,12 +100,14 @@ def plain(n):
         return all(plain(i) for i in n['inner'])
     if k == 'UnaryOperator' and n.get('opcode') == '*':
         return plain(n['inner'][0])
+    if k == 'BinaryOperator' and n.get('opcode') in ('+', '-', '*'):   # an index n - 2
+        return all(plain(i) for i in n['inner'])
     return False
 
 
 # Calls whose float result can be +-FLT_MAX (a zero divisor inside): ShFx_GetDrawSize(size, depth) at a depth of 0.
 # A product of one, or of a division, can overflow, which the EE clamps to +-FLT_MAX and the PC traps for.
-FMAX_CALLS = {'func_001018E0', 'ShFx_GetDrawSize', 'ee_fdiv'}   # ee_fdiv: a second run over its own output
+FMAX_CALLS = {'func_001018E0', 'ShFx_GetDrawSize', 'ee_fdiv', 'ee_fdiv_sat'}   # ee_fdiv: a second run over its own output
 
 
 def strip(n):
@@ -158,6 +164,23 @@ def fmax_vars(fn):
 U32 = ('unsigned int', 'unsigned long')
 
 
+# Functions whose float arithmetic all gets the EE's overflow clamp without the trap: each takes +-FLT_MAX (0/0 of a
+# zero-length vector normalized, through memory) and multiplies or adds it. Traps an attack before (animation sweep):
+SAT_FUNCS = {
+    'func_01E003A0_b617',          # Warrior of Tradition: x + 1.2f * r, r = size / 0       12,800
+    'ShFx_Spline',                 # the slope table m[] holds +-FLT_MAX (h = 0): sample_00102550, inlined into
+    'sample_00102550',             #   ShFx_Spline, uses it                                 Tomozaurus 2,478, 5 more
+    'ShFx_Spline_MakeTable',       #   (fills it)
+    'func_01E00410_b581',          # Dark Witch: a zero vector normalized, then *= -len      1,142
+    'RhGeom_GetVectorScalor',      # x*x + y*y + z*z of such a vector                       up to 120, ~25 animations
+    'RhGeom_GetRotVectorMatrix',   # a zero axis normalized, then its products              up to 48
+    'func_01E00080_b023',          # Skull Servant: sums                                    79
+    'RhGeom_NormalizeVector',      # squares of a vector that is already +-FLT_MAX          up to 60
+    'ShFx_Vec2Rot',                # the same                                               Candle of Fate 24
+}
+SAT_OPS = {'*': 'ee_fmul', '+': 'ee_fadd', '-': 'ee_fsub'}
+
+
 def edits_of(t, main, data):
     """[(start, end, lhs_start, lhs_end, rhs_start, rhs_end, kind)] with byte offsets (kind: '/', '/=' or '*');
     and skip counts"""
@@ -174,13 +197,32 @@ def edits_of(t, main, data):
         if not ('/' + (b.get('_file') or '').replace('\\', '/')).endswith('/' + main): return None
         return b['offset'], e['offset'] + e.get('tokLen', 0)
 
-    fvars = [frozenset()]
+    fvars, sat = [frozenset()], [False]
 
     def walk(o):
         if isinstance(o, dict):
             if o.get('kind') == 'FunctionDecl' and o.get('inner'):
                 fvars[0] = frozenset(fmax_vars(o))
-            if o.get('kind') in ('BinaryOperator', 'CompoundAssignOperator') and o.get('opcode') in ('/', '/=') \
+                sat[0] = o.get('name') in SAT_FUNCS
+            if sat[0] and o.get('kind') == 'BinaryOperator' and o.get('opcode') in SAT_OPS and ftype(o) == 'float' \
+                    and len(o.get('inner', [])) == 2:
+                s, l, r = (span(o['range'], True), span(o['inner'][0]['range'], True),
+                           span(o['inner'][1]['range'], True))
+                if s and l and r and l[0] == s[0] and r[1] == s[1] and data[l[1]:r[0]].strip() == o['opcode'].encode():
+                    found.append([s[0], s[1], l[0], l[1], r[0], r[1], o['opcode']])
+                else:
+                    skipped['sat_text'] = skipped.get('sat_text', 0) + 1
+            elif sat[0] and o.get('kind') == 'CompoundAssignOperator' and o.get('opcode') in ('*=', '+=', '-=') \
+                    and ftype(o) == 'float' and len(o.get('inner', [])) == 2 \
+                    and ftype({'type': o.get('computeLHSType', {})}) == 'float' \
+                    and ftype({'type': o.get('computeResultType', {})}) == 'float':
+                s, l, r = span(o['range']), span(o['inner'][0]['range']), span(o['inner'][1]['range'])
+                if s and l and r and l[0] == s[0] and r[1] == s[1] and plain(o['inner'][0]) \
+                        and data[l[1]:r[0]].strip() == o['opcode'].encode():
+                    found.append([s[0], s[1], l[0], l[1], r[0], r[1], o['opcode']])
+                else:
+                    skipped['sat_text'] = skipped.get('sat_text', 0) + 1
+            elif o.get('kind') in ('BinaryOperator', 'CompoundAssignOperator') and o.get('opcode') in ('/', '/=') \
                     and ftype(o) == 'float' and len(o.get('inner', [])) == 2:
                 s, l, r = span(o['range']), span(o['inner'][0]['range']), span(o['inner'][1]['range'])
                 if not (s and l and r):
@@ -189,8 +231,8 @@ def edits_of(t, main, data):
                     skipped['text'] += 1
                 elif o['opcode'] == '/=' and not plain(o['inner'][0]):
                     skipped['compound_not_plain'] += 1
-                else:
-                    found.append([s[0], s[1], l[0], l[1], r[0], r[1], o['opcode']])
+                else:   # in SAT_FUNCS: ee_fdiv_sat, a quotient that overflows clamped too
+                    found.append([s[0], s[1], l[0], l[1], r[0], r[1], o['opcode'] + ('s' if sat[0] else '')])
             elif o.get('kind') == 'BinaryOperator' and o.get('opcode') == '*' and ftype(o) == 'float' \
                     and len(o.get('inner', [])) == 2 and any(may_be_fmax(i, fvars[0]) for i in o['inner']):
                 s, l, r = (span(o['range'], True), span(o['inner'][0]['range'], True),
@@ -214,10 +256,12 @@ def apply(data, edits):
     edits = sorted(edits, key=lambda e: (e[1] - e[0], e[6] == 'u32'))   # a conversion of a division: division first
     for i, (s, e, ls, le, rs, re_, kind) in enumerate(edits):
         lhs, rhs = data[ls:le], data[rs:re_]
-        if kind == '/=': new = lhs + b' = ee_fdiv(' + lhs + b', ' + rhs + b')'
-        elif kind == '*': new = b'ee_fmul(' + lhs + b', ' + rhs + b')'
+        div = b'ee_fdiv_sat(' if kind.endswith('s') else b'ee_fdiv('
+        if kind in ('/=', '/=s'): new = lhs + b' = ' + div + lhs + b', ' + rhs + b')'
+        elif kind in ('*=', '+=', '-='): new = lhs + b' = ' + SAT_OPS[kind[0]].encode() + b'(' + lhs + b', ' + rhs + b')'
+        elif kind in SAT_OPS: new = SAT_OPS[kind].encode() + b'(' + lhs + b', ' + rhs + b')'
         elif kind == 'u32': new = b'ee_f2u(' + lhs + b')'
-        else: new = b'ee_fdiv(' + lhs + b', ' + rhs + b')'
+        else: new = div + lhs + b', ' + rhs + b')'
         data = data[:s] + new + data[e:]
         delta = len(new) - (e - s)
         for o in edits[i + 1:]:
@@ -235,20 +279,21 @@ def one(cl, out, src):
     edits, skipped = edits_of(t, 'src/' + os.path.basename(main), data)
     if edits:
         open(src, 'wb').write(apply(data, edits))
-    return [sum(e[6] in ('/', '/=') for e in edits), sum(e[6] == '*' for e in edits),
-            sum(e[6] == 'u32' for e in edits)], skipped
+    return [sum(e[6] in ('/', '/=', '/s', '/=s') for e in edits), sum(e[6] == '*' for e in edits),
+            sum(e[6] == 'u32' for e in edits), sum(e[6] in ('+', '-', '*=', '+=', '-=') for e in edits)], skipped
 
 
 def rewrite(out):
     cl = clang_cl()
     srcs = sorted(os.path.join(out, 'src', f) for f in os.listdir(os.path.join(out, 'src')) if f.endswith('.c'))
-    counts, skipped = [0, 0, 0], {}
+    counts, skipped = [0, 0, 0, 0], {}
     with ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 4) - 1)) as ex:
         for c, sk in ex.map(lambda s: one(cl, out, s), srcs):
             counts = [a + b for a, b in zip(counts, c)]
             for k, v in sk.items(): skipped[k] = skipped.get(k, 0) + v
     return {'float_divisions_without_trap': counts[0], 'float_products_without_trap': counts[1],
-            'float_to_u32_without_trap': counts[2], 'float_divisions_left': skipped}
+            'float_to_u32_without_trap': counts[2], 'float_sums_and_compounds_clamped': counts[3],
+            'float_divisions_left': skipped}
 
 
 if __name__ == '__main__':

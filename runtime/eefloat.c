@@ -105,6 +105,20 @@ float ee_add_rz(float a, float b)
     return r;
 }
 
+/* port.h's ee_fmul / ee_fadd / ee_fsub / ee_fdiv for an operand with exponent 255 (an infinity or NaN to x86; data
+ * the EE reads as a large number): the result the float instruction gave with its trap here before, the x86 result,
+ * or ee_clamp of it where the instruction would have trapped (invalid, overflow) and ee_op worked it out. */
+float ee_fop_special(int op, float a, float b)
+{
+    unsigned csr = _mm_getcsr(), f;
+    __m128 x = _mm_set_ss(a), y = _mm_set_ss(b), r;
+    _mm_setcsr((csr | MXCSR_TRAPS) & ~MXCSR_FLAGS);
+    r = op == '*' ? _mm_mul_ss(x, y) : op == '+' ? _mm_add_ss(x, y) : op == '-' ? _mm_sub_ss(x, y) : _mm_div_ss(x, y);
+    f = _mm_getcsr();
+    _mm_setcsr(csr);
+    return (f & 0x09u) ? ee_clamp(_mm_cvtss_f32(r)) : _mm_cvtss_f32(r);   /* invalid 0x01, overflow 0x08 */
+}
+
 /* one lane, EE style */
 static float ee_op(int op, float a, float b)
 {
