@@ -4,8 +4,11 @@
  * Fusion monsters with a violet card body, like the Fusion frame of the modern card game. The game has no fusion
  * card type: a card counts as a fusion monster when it is the result of a recipe in the fusion table (FusionDat at
  * 0x0029E830, 0x67AC packed entries: material 1 bits 0-9, material 2 bits 10-19, result bits 20-29; 95 results).
- * SzDuel_SetupCard_Pipe (gen/rules.json source patch) asks rt_fusion_is for each card face it draws and wraps the
- * body sprite of a fusion monster in two palette uploads (rt_fusion_clut_pipe, below).
+ * Only a card a fusion made in this duel is violet (a Mavelus in the hand is a normal card; the one a fusion puts on
+ * the board is not): Ta_Eff_100, where a fusion's result is put on the board (field and hand fusions alike), calls
+ * rt_fusion_mark with that unit; SzDuel_DelUnit unmarks a unit leaving the board, a duel's start clears them all
+ * (gen/rules.json source patches). SzDuel_SetupCard_Pipe asks rt_fusion_unit for each card face it draws and wraps
+ * the body sprite of such a unit in two palette uploads (rt_fusion_clut_pipe, below).
  *
  *   DOTR_FUSION_TINT=0      off
  *   DOTR_FUSION_TINT_ALL=1  every monster drawn violet (to look at the colour)
@@ -47,7 +50,7 @@ static void fusion_setup(void)
 #define NSLOT 8
 
 static int pal_init, pal_ok[NSLOT];
-static uint16_t pal_orig[NSLOT][256], pal_purple[NSLOT][256];
+static uint16_t pal_orig[NSLOT][256], pal_purple[NSLOT][256], pal_ui[NSLOT][256];   /* ui: the lighter window violet */
 
 static void hsv_of(double r, double g, double b, double *h, double *s, double *v)
 {
@@ -68,12 +71,15 @@ static void rgb_of(double h, double s, double v, double *r, double *g, double *b
     *r = rr + m; *g = gg + m; *b = bb + m;
 }
 
-static uint16_t purple_of(uint16_t c)
+/* the violets: the card body's (130, 80, 160) and the detail window's lighter one (165, 125, 205), black text on it */
+static const int VIOLET_BODY[3] = { 130, 80, 160 }, VIOLET_UI[3] = { 165, 125, 205 };
+
+static uint16_t purple_to(uint16_t c, const int *to)
 {
     const double ref_h = 37.0 / 360.0, ref_s = 0.54, ref_v = 0.81;   /* the gold body's average */
     double r = ((c & 31) << 3) / 255.0, g = (((c >> 5) & 31) << 3) / 255.0, b = (((c >> 10) & 31) << 3) / 255.0;
     double h, s, v, th, ts, tv, nr, ng, nb;
-    hsv_of(130 / 255.0, 80 / 255.0, 160 / 255.0, &th, &ts, &tv);       /* the violet (130, 80, 160) */
+    hsv_of(to[0] / 255.0, to[1] / 255.0, to[2] / 255.0, &th, &ts, &tv);
     hsv_of(r, g, b, &h, &s, &v);
     if (!(s > 0.15 && h <= 0.2)) return c;
     h = fmod(th + (h - ref_h) * 0.5 + 1.0, 1.0);
@@ -98,7 +104,10 @@ static void palettes_setup(void)
         if (tag == 0x0800000000008020ull && trxreg == 0x0000001000000010ull) {   /* IMAGE x32 after TRXREG 16x16 */
             int i;
             memcpy(pal_orig[k], t + o + 16, 512);
-            for (i = 0; i < 256; i++) pal_purple[k][i] = purple_of(pal_orig[k][i]);
+            for (i = 0; i < 256; i++) {
+                pal_purple[k][i] = purple_to(pal_orig[k][i], VIOLET_BODY);
+                pal_ui[k][i] = purple_to(pal_orig[k][i], VIOLET_UI);
+            }
             pal_ok[k] = 1;
             k++;
         }
@@ -123,7 +132,7 @@ int rt_fusion_clut_pipe(int packet, uint64_t tex0, int slot, int purple)
     c[8] = 16ull | (16ull << 32); c[9] = 0x52;                    /* TRXREG 16x16 */
     c[10] = 0; c[11] = 0x53;                                      /* TRXDIR host -> local */
     c[12] = 0x0800000000008020ull; c[13] = 0;                     /* IMAGE x32, EOP */
-    memcpy(c + 14, purple ? pal_purple[slot] : pal_orig[slot], 512);
+    memcpy(c + 14, purple == 2 ? pal_ui[slot] : purple ? pal_purple[slot] : pal_orig[slot], 512);   /* 2: the window's */
     return packet + (14 + 64) * 8;
 }
 
@@ -133,3 +142,85 @@ int rt_fusion_is(int card)
     if (!fus_init) fusion_setup();
     return fus_on && card >= 0 && card < 0x400 && (is_fusion[card] || fus_all);
 }
+
+/* ---- the board units fusions made in this duel --------------------------------------------------------------- */
+#define NMARK 32
+static struct { void *unit; int card; } marks[NMARK];
+
+void rt_fusion_clear(void) { memset(marks, 0, sizeof marks); }
+
+void rt_fusion_unmark(void *unit)
+{
+    int i;
+    for (i = 0; i < NMARK; i++) if (marks[i].unit == unit) marks[i].unit = NULL;
+}
+
+void rt_fusion_mark(void *unit, int card)
+{
+    int i;
+    if (!unit) return;
+    rt_fusion_unmark(unit);
+    for (i = 0; i < NMARK; i++)
+        if (!marks[i].unit) { marks[i].unit = unit; marks[i].card = card; return; }
+}
+
+/* 1 when the card being drawn is a unit a fusion made (still holding that card), or with DOTR_FUSION_TINT_ALL any */
+int rt_fusion_unit(void *unit, int card)
+{
+    int i;
+    if (!fus_init) fusion_setup();
+    if (!fus_on || !unit) return 0;
+    if (fus_all) return 1;
+    for (i = 0; i < NMARK; i++) if (marks[i].unit == unit && marks[i].card == card) return 1;
+    return 0;
+}
+
+/* ---- the card detail window (Triangle) in violet ----------------------------------------------------------------
+ * lSzDuel_DrawBuildDeck_Detail_Basic_Pipe colours its boxes, and its caller the window, from the side colour table
+ * (gSzDuel_aaicolRgba at 0x002BE840: per index a top and a bottom BGRA) by card kind: 7 normal monster, 11 effect
+ * monster. It knows the card number only, so the window turns violet while a unit a fusion made holds that card:
+ * entries 7 and 11 get violet copies (the lighter window violet), put back when the window shows another card or
+ * none of its tabs has been drawn for 10 fields (the other tabs keep it: rt_fusion_detail_alive). The picture frame
+ * (window parts style 11, texture slot 7) gets the slot's palette swapped around each part (rt_fusion_frame). */
+#define SIDE_COLORS ((uint8_t *)(uintptr_t)0x002BE840u)
+void rt_on_vblank(void (*fn)(void));   /* runtime/threads.c */
+static uint8_t col_saved[2][8];
+static int col_on, col_idle, col_hooked;
+
+static void col_put(int on)
+{
+    static const int idx[2] = { 7, 11 };
+    int k, c;
+    if (on == col_on) return;
+    for (k = 0; k < 2; k++) {
+        uint8_t *e = SIDE_COLORS + idx[k] * 8;
+        if (on) {
+            memcpy(col_saved[k], e, 8);
+            for (c = 0; c < 2; c++) {   /* top, bottom: B G R A */
+                uint8_t *p = e + c * 4;
+                uint16_t v = purple_to((uint16_t)(0x8000 | (p[2] >> 3) | ((p[1] >> 3) << 5) | ((p[0] >> 3) << 10)), VIOLET_UI);
+                p[2] = (uint8_t)((v & 31) << 3); p[1] = (uint8_t)(((v >> 5) & 31) << 3); p[0] = (uint8_t)(((v >> 10) & 31) << 3);
+            }
+        } else memcpy(e, col_saved[k], 8);
+    }
+    col_on = on;
+}
+
+static void col_tick(void) { if (col_on && ++col_idle > 10) col_put(0); }
+
+void rt_fusion_detail(int card)
+{
+    int i, fused = 0;
+    if (!fus_init) fusion_setup();
+    if (!col_hooked) { col_hooked = 1; rt_on_vblank(col_tick); }
+    for (i = 0; i < NMARK; i++) if (marks[i].unit && marks[i].card == card) fused = 1;
+    if (fus_on && fus_all) fused = 1;
+    col_idle = 0;
+    col_put(fus_on && fused);
+}
+
+void rt_fusion_detail_alive(void) { col_idle = 0; }
+
+static int frame_on;
+void rt_fusion_frame(int on) { frame_on = on && col_on; }
+int rt_fusion_frame_on(void) { return frame_on; }

@@ -226,7 +226,61 @@
    "file": "duel_szduel_cards.c",
    "why": "experiments: fusion monsters' card body in violet, a recoloured palette around the body sprite (runtime/experiments.c)",
    "old": "        arg0 = ExSortPrim_Pipe(arg0,  (s32)&sprite,  0,  0);\n        ExAssignTexture(&sprite,  (void *)game->slots[frameEntry->tex],  0);",
-   "new": "        {   /* experiments: a fusion monster's body in violet: a purple copy of the body texture's palette uploaded\n             * just before the body sprite, the original right after (runtime/experiments.c) */\n            int rt_fusion_is(int card);\n            int rt_fusion_clut_pipe(int packet, u64 tex0, int slot, int purple);\n            int fus = kind == 0 && rt_fusion_is(cardId);\n            u64 ftex0 = fus ? *(u64 *)((u8 *)game->slots[entry->tex] + 0x30) : 0;\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  1);\n            arg0 = ExSortPrim_Pipe(arg0,  (s32)&sprite,  0,  0);\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  0);\n        }\n        ExAssignTexture(&sprite,  (void *)game->slots[frameEntry->tex],  0);"
+   "new": "        {   /* experiments: a fusion monster's body in violet: a purple copy of the body texture's palette uploaded\n             * just before the body sprite, the original right after (runtime/experiments.c) */\n            int rt_fusion_unit(void *unit, int card);\n            int rt_fusion_clut_pipe(int packet, u64 tex0, int slot, int purple);\n            int fus = kind == 0 && rt_fusion_unit((void *)arg1,  cardId);\n            u64 ftex0 = fus ? *(u64 *)((u8 *)game->slots[entry->tex] + 0x30) : 0;\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  1);\n            arg0 = ExSortPrim_Pipe(arg0,  (s32)&sprite,  0,  0);\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  0);\n        }\n        ExAssignTexture(&sprite,  (void *)game->slots[frameEntry->tex],  0);"
+  },
+  {
+   "file": "rules_ta_effects_2.c",
+   "why": "experiments: remember the board unit a fusion puts its result on (violet body, runtime/experiments.c)",
+   "old": "                SzDuel_PutUnit(input->target >> 8,  input->target & 0xFF,  input->value);\n",
+   "new": "                SzDuel_PutUnit(input->target >> 8,  input->target & 0xFF,  input->value);\n                if (input->kind == 0x64 && input->value != 999) {   /* experiments: made by a fusion */\n                    void rt_fusion_mark(void *unit, int card);\n                    rt_fusion_mark(lSzDuel_GetUnit(input->target >> 8,  input->target & 0xFF),  input->value);\n                }\n"
+  },
+  {
+   "file": "duel_szduel_unit.c",
+   "why": "experiments: a unit leaving the board is no longer one a fusion made",
+   "old": "    obj = lSzDuel_GetUnit(side, unit);\n    if (obj == NULL) {\n        return 0;\n    }\n    if (side < 2) {\n        if (obj->slot < 6) {",
+   "new": "    obj = lSzDuel_GetUnit(side, unit);\n    if (obj == NULL) {\n        return 0;\n    }\n    { void rt_fusion_unmark(void *unit); rt_fusion_unmark(obj); }   /* experiments */\n    if (side < 2) {\n        if (obj->slot < 6) {"
+  },
+  {
+   "file": "game_szgame.c",
+   "why": "experiments: no unit is a fusion's at a duel's start",
+   "old": "        rt_bot_duel_start();\n",
+   "new": "        rt_bot_duel_start();\n        { void rt_fusion_clear(void); rt_fusion_clear(); }   /* experiments */\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "why": "experiments: the card detail window (Triangle) in violet for a card a fusion made",
+   "old": "        if (palette == 0 && card->data.code != 0xFFFF) {\n            palette = 4;\n        }\n    }\n    out = SzMsg_LoadFont_Pipe(out,  1,  0x9A,  0,  0x16);",
+   "new": "        if (palette == 0 && card->data.code != 0xFFFF) {\n            palette = 4;\n        }\n        { void rt_fusion_detail(int card); rt_fusion_detail(cardNo); }   /* experiments: violet window for a fusion's card */\n    }\n    out = SzMsg_LoadFont_Pipe(out,  1,  0x9A,  0,  0x16);"
+  },
+  {
+   "file": "duel_szduel_window.c",
+   "why": "experiments: the detail window's picture frame in violet for a fusion's card (its parts' palette swapped)",
+   "old": "                packet = ExSortPrim_Pipe(packet,  &sprite,  0,  0);\n            }\n            dx += width;\n",
+   "new": "                {   /* experiments: a violet palette around each part while rt_fusion_frame_on (runtime/experiments.c) */\n                    int rt_fusion_frame_on(void);\n                    int rt_fusion_clut_pipe(int packet, u64 tex0, int slot, int purple);\n                    int ff = rt_fusion_frame_on();\n                    u64 ft0 = ff ? *(u64 *)((u8 *)graphics->textures[part->index] + 0x30) : 0;\n                    if (ff) packet = rt_fusion_clut_pipe(packet,  ft0,  part->index,  2);\n                    packet = ExSortPrim_Pipe(packet,  &sprite,  0,  0);\n                    if (ff) packet = rt_fusion_clut_pipe(packet,  ft0,  part->index,  0);\n                }\n            }\n            dx += width;\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "why": "experiments: the picture frame of the detail window, violet for a fusion's card",
+   "old": "    cursor = lSzDuel_DrawWindow_Frame_Pipe((s32)(cursor), (s32)(-1), (s32)(-1), (s32)(11), (s32)(baseX + 0x98), (s32)(top + 0x52), (s32)(-0x8A), (s32)(-0x8A), (s64)(1));\n",
+   "new": "    { void rt_fusion_frame(int on); rt_fusion_frame(1); }   /* experiments */\n    cursor = lSzDuel_DrawWindow_Frame_Pipe((s32)(cursor), (s32)(-1), (s32)(-1), (s32)(11), (s32)(baseX + 0x98), (s32)(top + 0x52), (s32)(-0x8A), (s32)(-0x8A), (s64)(1));\n    { void rt_fusion_frame(int on); rt_fusion_frame(0); }\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "why": "experiments: the other detail tabs keep the violet window",
+   "old": "s32 lSzDuel_DrawBuildDeck_Detail_Special_Pipe(s32 packet, s32 text, s32 left, s32 top, s32 rightSide) {\n",
+   "new": "s32 lSzDuel_DrawBuildDeck_Detail_Special_Pipe(s32 packet, s32 text, s32 left, s32 top, s32 rightSide) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* experiments */\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "why": "experiments: the other detail tabs keep the violet window",
+   "old": "s32 lSzDuel_DrawBuildDeck_Detail_Enchant_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n",
+   "new": "s32 lSzDuel_DrawBuildDeck_Detail_Enchant_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* experiments */\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "why": "experiments: the other detail tabs keep the violet window",
+   "old": "s32 lSzDuel_DrawBuildDeck_Detail_Ability_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n",
+   "new": "s32 lSzDuel_DrawBuildDeck_Detail_Ability_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* experiments */\n"
   }
  ],
  "cut_why": "the PSS movie player (movie_play and everything only it reaches) is lane C movie/movie_play.c",
