@@ -22,6 +22,7 @@ static int bw, bh;                 /* back buffer size */
 static int px, py;                 /* where the picture sits in it */
 static int cw = 640, ch = 480;     /* window client size */
 static int focused, quit, f12, full;
+static int max_tries;   /* window=maximized: asked again until the window manager has done it (display_pump) */
 static RECT saved_rect;
 static LONG saved_style;
 
@@ -215,7 +216,7 @@ int display_open(int scale)
          * Alt+Enter gives */
         const char *ws = getenv("DOTR_WINDOW");
         if (ws && !strcmp(ws, "fullscreen")) toggle_full();
-        else if (ws && !strcmp(ws, "maximized")) ShowWindow(wnd, SW_MAXIMIZE);
+        else if (ws && !strcmp(ws, "maximized")) { ShowWindow(wnd, SW_MAXIMIZE); max_tries = 1; }
     }
     return 1;
 }
@@ -266,6 +267,15 @@ void display_pump(void)
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
+    }
+    /* window=maximized: under Wine with a Wayland desktop (KDE on the Steam Deck) a maximize asked for right after
+     * the window is made can come before the window manager has taken the window, and is dropped. Asked again
+     * every quarter second (this runs each field) until the window is maximized, for at most 3 seconds; once it
+     * has been, a window the player makes smaller stays so. */
+    if (max_tries && wnd && !full) {
+        if (IsZoomed(wnd)) max_tries = 0;
+        else if (++max_tries > 180) max_tries = 0;
+        else if (max_tries % 15 == 0) ShowWindow(wnd, SW_MAXIMIZE);
     }
 }
 
