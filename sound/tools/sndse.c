@@ -44,6 +44,32 @@ int main(int argc, char **argv)
     iopbuf = sdee_init_device();
     if (!sdee_load_group(iopbuf, slot, grp, size)) return 1;
     printf("%s: %u sounds in slot %d\n", argv[2], count, slot);
+    if (getenv("SNDSE_SEQ")) {
+        /* SNDSE_SEQ="field:id,field:id,...": play those sounds at those fields (as an effect's script does) for the
+         * given seconds, printing the loudness (peak) every 6 fields; SNDSE_STOP=field:id stops one */
+        unsigned at[32], id[32], n = 0, total = fields_each;
+        const char *q = getenv("SNDSE_SEQ");
+        while (n < 32 && sscanf(q, "%u:%x", &at[n], &id[n]) == 2) { n++; q = strchr(q, ','); if (!q) break; q++; }
+        for (f = 0; f < total; f++) {
+            const short *pcm;
+            int frames, k, peak = 0;
+            static int win;
+            for (i = 0; i < n; i++)
+                if (at[i] == f) {
+                    unsigned b0 = (unsigned)slot | ((id[i] & 0xFF) << 8) | ((id[i] & 0xFF) << 16);
+                    sdee_rpc(0x5220, b0, 0, 0, 0);
+                    printf("field %4u: play 0x%X\n", f, id[i]);
+                }
+            snd_vblank();
+            sdee_rpc(0x5002, 0, 0, 0, 0);
+            pcm = snd_last_field(&frames);
+            for (k = 0; k < frames * 2; k++) if (abs(pcm[k]) > peak) peak = abs(pcm[k]);
+            if (peak > win) win = peak;
+            if (f % 6 == 5) { printf("field %4u: peak %5d %.*s\n", f, win, win / 400, "################################################################################"); win = 0; }
+        }
+        snd_shutdown();
+        return 0;
+    }
     for (i = 0; i < count; i++) {
         int peak = 0, frames, k;
         /* SD_SEPlayOnlyOnce(slot, id, 0) -> 0x5220 with the bytes the EE packs */

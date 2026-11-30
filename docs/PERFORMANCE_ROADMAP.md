@@ -62,6 +62,13 @@ Fiend's Hand (33 ms, VU1-bound). One-off spikes of ~290 ms in Gaia The Fierce Kn
 work, not drawing). Card list entry 389 stops the sweep (the game thread stops in module b389; also before these
 changes): not investigated yet.
 
+## Duel board with many cards (30 November 2026)
+
+A late-game board (turn 9, many monsters face up) drops below 30 pictures a second on the Deck: the game keeps 60
+fields a second but 55-58% of fields reuse the last picture (50% is full speed). One frame replayed: ~994 VU1
+programs, 2.8 M instruction pairs (17 ms of VU1, 14 ms of the GIF work they make), 48,000 primitives, 104 texture
+decodes; ~49 ms on one thread. Same cause as battles: the VU1 translation's cost per pair (item 1 below).
+
 ## To do, in order of value for low-end PCs
 
 1. **Cheaper VU1 translation** (`gfx/vu1x/gen_vu1x.py`). Today each instruction pair runs the interpreter's

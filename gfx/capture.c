@@ -71,6 +71,7 @@ static void snapshot_state(void)
 }
 
 static char to_dir[400], to_name[32];   /* gfx_capture_to / gfx_capture_now: where the next file goes */
+static int to_more, to_seq;             /* gfx_capture_to: frames still to capture after this one */
 static int no_picture;                  /* gfx_capture_now: no picture read-out (it may wait on the GPU) */
 
 static void finish_file(void)
@@ -84,7 +85,11 @@ static void finish_file(void)
     put_u32(EV_END); put_u32(0);
     if (to_dir[0]) {
         snprintf(path, sizeof path, "%s\\%s.gcap", to_dir, to_name);
-        to_dir[0] = 0;
+        if (to_more > 0) {   /* DOTR_REPORT_CAPTURES=n: the next frames too, gs-capture-01 ... */
+            to_seq++; to_more--;
+            snprintf(to_name, sizeof to_name, "gs-capture-%02d", to_seq);
+            armed = 1;
+        } else to_dir[0] = 0;
     } else
     snprintf(path, sizeof path, "%s%sdotr-%04d%02d%02d-%02d%02d%02d-f%05u.gcap", dir ? dir : "", dir ? "\\" : "",
              tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec, rec_field);
@@ -103,6 +108,9 @@ void gfx_capture_to(const char *dir)
 {
     snprintf(to_dir, sizeof to_dir, "%s", dir ? dir : "");
     snprintf(to_name, sizeof to_name, "gs-capture");
+    to_more = getenv("DOTR_REPORT_CAPTURES") ? atoi(getenv("DOTR_REPORT_CAPTURES")) - 1 : 0;
+    if (to_more > 30) to_more = 30;
+    to_seq = 0;
     armed = 1;
 }
 
@@ -115,6 +123,7 @@ int gfx_capture_now(const char *dir)
         recording = 0;   /* a capture in progress is dropped: its buffer becomes this one */
         snprintf(to_dir, sizeof to_dir, "%s", dir ? dir : "");
         snprintf(to_name, sizeof to_name, "gs-state");
+        to_more = 0;
         rec_field = field_no;
         if (!gs_thread_sync_timeout(2000))
             hw_log(1, "capture: the GS worker did not finish in 2 s: GS state as it is");

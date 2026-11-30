@@ -48,7 +48,7 @@ static void ini_to_env(void)
 {
     static const char *const keys[][2] = { { "renderer=", "DOTR_RENDERER" }, { "gpu_stepping=", "DOTR_GPU_STEPPING" },
                                            { "saves=", "DOTR_SAVES" }, { "profile=", "DOTR_PROFILE" },
-                                           { "window=", "DOTR_WINDOW" }, { "recorder=", "DOTR_RECORDER" } };
+                                           { "window=", "DOTR_WINDOW" }, { "recorder=", "DOTR_RECORDER" }, { "report_captures=", "DOTR_REPORT_CAPTURES" } };
     wchar_t ini[MAX_PATH];
     char line[256];
     FILE *f;

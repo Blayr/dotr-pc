@@ -147,7 +147,8 @@ int rt_fusion_is(int card)
 #define NMARK 32
 static struct { void *unit; int card; } marks[NMARK];
 
-void rt_fusion_clear(void) { memset(marks, 0, sizeof marks); }
+static int show_card;
+void rt_fusion_clear(void) { memset(marks, 0, sizeof marks); show_card = -1; }
 
 void rt_fusion_unmark(void *unit)
 {
@@ -159,12 +160,23 @@ void rt_fusion_mark(void *unit, int card)
 {
     int i;
     if (!unit) return;
+    if (card == show_card) show_card = -1;   /* the result is on the board now */
     rt_fusion_unmark(unit);
     for (i = 0; i < NMARK; i++)
         if (!marks[i].unit) { marks[i].unit = unit; marks[i].card = card; return; }
 }
 
 /* 1 when the card being drawn is a unit a fusion made (still holding that card), or with DOTR_FUSION_TINT_ALL any */
+unsigned int rt_vblanks(void);   /* runtime/threads.c */
+static int show_card = -1;   /* (above) a fusion's result while it plays out, before it is placed */
+static unsigned show_at;
+
+void rt_fusion_showing(int card)
+{
+    show_card = card >= 0 && card < 0x400 && card != 999 ? card : -1;
+    show_at = rt_vblanks();
+}
+
 int rt_fusion_unit(void *unit, int card)
 {
     int i;
@@ -172,6 +184,12 @@ int rt_fusion_unit(void *unit, int card)
     if (!fus_on || !unit) return 0;
     if (fus_all) return 1;
     for (i = 0; i < NMARK; i++) if (marks[i].unit == unit && marks[i].card == card) return 1;
+    /* a fusion's result shown before it is on the board (the card the swirl ends on): the result card while the
+     * fusion plays out, until it is placed and marked (rt_fusion_showing) */
+    if (show_card >= 0 && card == show_card) {
+        if (rt_vblanks() - show_at <= 1200) return 1;
+        show_card = -1;
+    }
     return 0;
 }
 
@@ -489,6 +507,7 @@ void rt_fusion_pending(int unit1, int unit2)
     unsigned f = (c1 >= 0 && c1 < 0x400 && c2 >= 0 && c2 < 0x400) ? Fusion(c1, c2) : 999;
     pend_card = f != 999 ? (int)f : -1;
     pend_at = rt_vblanks();
+    rt_fusion_showing(pend_card);
 }
 
 void rt_fusion_added(void *unit)
@@ -497,5 +516,5 @@ void rt_fusion_added(void *unit)
     if (pend_card < 0 || !unit) return;
     if (rt_vblanks() - pend_at > 1200) { pend_card = -1; return; }
     card = *(const uint16_t *)((const uint8_t *)unit + 0x3C);
-    if (card == pend_card) { rt_fusion_mark(unit, card); pend_card = -1; }
+    if (card == pend_card) { rt_fusion_mark(unit, card); pend_card = -1; show_card = -1; }
 }

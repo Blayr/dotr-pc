@@ -313,6 +313,12 @@
    "new": "s32 SzDuel_InqHandPhase(s32 player) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"init\", -1, 0, 0, 0); }   /* experiments */\n"
   },
   {
+   "file": "rules_ta_effects_2.c",
+   "why": "experiments: a field fusion's result shows violet while the fusion plays out (before it is a unit)",
+   "old": "        } else {\n            TaEffect_LoadModule((void *)(state), (s16)(0x258), ID);\n        }\n        return 1;\n",
+   "new": "        } else {\n            TaEffect_LoadModule((void *)(state), (s16)(0x258), ID);\n            if (input->kind == 0x64) { void rt_fusion_showing(int card); rt_fusion_showing(input->value); }   /* experiments */\n        }\n        return 1;\n"
+  },
+  {
    "file": "rules_ta_effects_3.c",
    "why": "experiments: a hand fusion's result is pending until the UI adds it as a unit (violet body)",
    "old": "    if (mode >= 0) {\n        InitEffectTemp(obj);\n        TaEffect_LoadModule((void *)(obj), (s16)(0x258), mode);\n",
