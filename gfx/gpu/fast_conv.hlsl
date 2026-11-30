@@ -12,7 +12,9 @@ cbuffer convc : register(b0)
     uint bp, bw, psm, w;
     uint h, zmax, cpsm, csa;
     uint clut_slot, ta0, ta1, aem;
-    float zscale, pad0, pad1, pad2;
+    float zscale;
+    uint ox, oy;         // write-backs: the rectangle [ox, w) x [oy, h) only (what was drawn since the last one)
+    float pad2;
 };
 
 RWByteAddressBuffer memw : register(u0);
@@ -59,7 +61,7 @@ void mem_put(uint p, uint x, uint y, uint v)
 [numthreads(8, 8, 1)]
 void cs_store(uint3 id : SV_DispatchThreadID)
 {
-    uint x = id.x, y = id.y;
+    uint x = id.x + ox, y = id.y + oy;
     float4 c;
     uint a;
     if (x >= w || y >= h) return;
@@ -80,7 +82,7 @@ void cs_store(uint3 id : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void cs_zstore(uint3 id : SV_DispatchThreadID)
 {
-    uint x = id.x, y = id.y;
+    uint x = id.x + ox, y = id.y + oy;
     float d, z;
     if (x >= w || y >= h) return;
     d = depth_r.Load(int3(x, y, 0));

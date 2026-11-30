@@ -484,6 +484,7 @@ void gs_gpu_add_prim(const gpu_prim *p, u32 tex_lo, u32 tex_hi, const u32 *wlo, 
     if (!gs_gpu_on) return;
     if (gs_fast_on) {   /* what the fast renderer's targets hold there goes to GS memory first */
         if (p->tme) gs_fast_mem_read(tex_lo, tex_hi);
+        gs_fast_writer = "exact-path primitive";
         for (i = 0; i < nw; i++) gs_fast_mem_write(wlo[i], whi[i]);
     }
     if (st_on == 2) {
@@ -703,6 +704,7 @@ void gs_gpu_upload(u32 dbp, u32 dbw, u32 dpsm, u32 dsax, u32 dsay, u32 rrw, u32 
         u32 lo = 0, hi = 16383, r0 = first / rrw, r1 = (first + count - 1) / rrw;
         if (dsax + rrw <= 2048 && dsay + r1 < 2048)
             gs_rect_blocks(dpsm, dbp, dbw, dsax, dsay + r0, dsax + rrw - 1, dsay + r1, &lo, &hi);
+        gs_fast_writer = "upload";
         gs_fast_mem_write(lo, hi);
         mark_dirty(lo, hi);
     }
@@ -760,6 +762,7 @@ void gs_gpu_copy(u32 sbp, u32 sbw, u32 spsm, u32 ssax, u32 ssay, u32 dbp, u32 db
     gs_rect_blocks(spsm, sbp, sbw, ssax, ssay, ssax + rrw - 1, ssay + rrh - 1, &slo, &shi);
     gs_rect_blocks(dpsm, dbp, dbw, dsax, dsay, dsax + rrw - 1, dsay + rrh - 1, &dlo, &dhi);
     gs_fast_mem_read(slo, shi);
+    gs_fast_writer = "local copy";
     gs_fast_mem_write(dlo, dhi);
     mark_dirty(dlo, dhi);
     mark_stale(dlo, dhi);

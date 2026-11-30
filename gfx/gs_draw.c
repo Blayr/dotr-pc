@@ -1337,7 +1337,7 @@ static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
     if (r < 0) return;
     if (e->tme) p.clut_slot = gs_gpu_clut_slot();
     prim_ranges(e, v, nv, 0, wlo, whi, &nw);
-    if (r == 2 && gs_fast_on && !(e->aa1 && e->abe) && !e->mxl) {   /* renderer=fast: its pixels as 1x1 sprites */
+    if (r == 2 && gs_fast_on && !e->mxl) {   /* renderer=fast: its pixels as 1x1 sprites (AA1: each with its coverage as alpha) */
         draw_env le = *e;
         unsigned int csr = _mm_getcsr();
         fast_state_of(e, &fast_px_fs);

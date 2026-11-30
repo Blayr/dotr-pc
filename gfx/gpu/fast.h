@@ -13,6 +13,7 @@
 #include "gs_gpu.h"
 
 extern int gs_fast_on;
+extern const char *gs_fast_writer;
 
 /* The drawing state a fast primitive needs (filled by gs_draw.c from its draw_env) */
 typedef struct fast_state {

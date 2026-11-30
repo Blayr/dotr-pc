@@ -19,6 +19,8 @@ cbuffer fastc : register(b0)
     int    pabe_one;     // PABE: a pixel without alpha bit 7 is not blended; its SRC1 value (0 or 1) that makes the blend leave Cs
     int    dfactor;      // the hardware blend's destination factor: 0 zero, 1 one, 2 SRC1 alpha, 3 1 - SRC1 alpha
     int    bop;          // its op: 0 add, 1 source - destination, 2 destination - source
+    uint   rtex;         // the texture is a render target sampled directly (its PSM; 0: the decoded texture)
+    uint   ta0, ta1, aem;   // TEXA, for a render target sampled as a 16- or 24-bit texture
 };
 
 // Colour targets hold (c + KLO) / KDEN for colour values c (0-255): R16G16B16A16_UNORM clamps exactly at 255 as the
@@ -42,6 +44,7 @@ cbuffer fastc : register(b0)
 #define F_REVSUB 8192u       // ... whose op is destination - source
 
 Texture2D<uint4> tex : register(t0);   // the decoded texture (R8G8B8A8_UINT), 2^tw x 2^th
+Texture2D<float4> rtx : register(t1);  // or a render target with the texture's layout and format (fast.c), (c + KLO) / KDEN
 
 struct VIn {
     float3 pos : POSITION;    // x, y in pixels (the sample point at the pixel's centre), z for the depth buffer
@@ -78,7 +81,22 @@ int wrapc(int c, int size, int mode, int mn, int mx)
     return (c & mn) | mx;
 }
 
-uint texel(int x, int y) { uint4 t = tex.Load(int3(x, y, 0)); return t.r | (t.g << 8) | (t.b << 16) | (t.a << 24); }
+uint texel(int x, int y)
+{
+    if (rtex) {   // a render target read as the GS reads that buffer as a texture: 5-bit fields, TEXA for the alpha
+        float4 v = rtx.Load(int3(x, y, 0));
+        uint3 c = (uint3)clamp(round(v.rgb * KDEN - KLO), 0.0f, 255.0f);
+        uint a8 = (uint)round(v.a * 255.0f), a;
+        if (rtex == 0x02u || rtex == 0x0Au) {
+            c = min((c + 4) >> 3, 31u) << 3;
+            a = a8 >= 128 ? ta1 : ((aem && c.r == 0 && c.g == 0 && c.b == 0) ? 0 : ta0);
+        } else if (rtex == 0x01u) a = (aem && c.r == 0 && c.g == 0 && c.b == 0) ? 0 : ta0;
+        else a = a8;
+        return c.r | (c.g << 8) | (c.b << 16) | (a << 24);
+    }
+    uint4 t = tex.Load(int3(x, y, 0));
+    return t.r | (t.g << 8) | (t.b << 16) | (t.a << 24);
+}
 
 // sample(): nearest takes the lower texel on a border, bilinear the four around u - 0.5 with 4-bit weights (gs_draw.c)
 uint sample_tex(float u, float v)
