@@ -48,7 +48,7 @@ static void ini_to_env(void)
 {
     static const char *const keys[][2] = { { "renderer=", "DOTR_RENDERER" }, { "gpu_stepping=", "DOTR_GPU_STEPPING" },
                                            { "saves=", "DOTR_SAVES" }, { "profile=", "DOTR_PROFILE" },
-                                           { "window=", "DOTR_WINDOW" } };
+                                           { "window=", "DOTR_WINDOW" }, { "recorder=", "DOTR_RECORDER" } };
     wchar_t ini[MAX_PATH];
     char line[256];
     FILE *f;
@@ -384,6 +384,12 @@ static void shot_vblank(void)
     extern int gfx_no_draw;
     if (readout_each < 0) readout_each = getenv("DOTR_READOUT_EACH") != NULL;
     if (readout_each && !gfx_no_draw) gfx_display_frame(&px, &w, &h);   /* a window's per-field cost, for timing */
+    static unsigned from = ~0u, to;
+    if (from == ~0u) {   /* DOTR_SHOTS_FROM / DOTR_SHOTS_TO: only fields in that range (a few seconds, every field) */
+        from = getenv("DOTR_SHOTS_FROM") ? (unsigned)atoi(getenv("DOTR_SHOTS_FROM")) : 0;
+        to = getenv("DOTR_SHOTS_TO") ? (unsigned)atoi(getenv("DOTR_SHOTS_TO")) : ~0u;
+    }
+    if (n < from || n > to) return;
     if (!g_shot_every || n % g_shot_every || !gfx_display_frame(&px, &w, &h)) return;
     snprintf(path, sizeof path, "%lsshots\\frame_%05u.bmp", g_exe_dir, n);
     if (!gfx_write_bmp(path, px, w, h)) hw_log(1, "shots: cannot write %s", path);

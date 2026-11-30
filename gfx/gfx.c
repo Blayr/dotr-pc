@@ -164,6 +164,7 @@ static void present_gpu(void)
         if (!tex) return;
         tw = fw; th = fh; gen = now_gen; memcpy(last, key, sizeof key);
         fields_since = 0;
+        display_record_texture(tex, tw, th);
     }
     display_present_texture(tex, tw, th);
 }
@@ -446,6 +447,8 @@ static int write_png(const char *path, const u32 *rgba, int w, int h, int alpha)
 }
 
 int gfx_write_png(const char *path, const u32 *rgba, int w, int h) { return write_png(path, rgba, w, h, 1); }
+
+int gfx_dump_recording(const char *dir) { return display_dump_recording(dir); }
 
 int gfx_save_picture(const char *png_path)
 {

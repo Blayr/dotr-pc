@@ -578,3 +578,95 @@ out:
     if (d) ID3D11Device_Release(d);
     return rc;
 }
+
+/* ---- picture recorder (DotR-PC.ini recorder=<n>, DOTR_RECORDER): the last n new pictures kept on the GPU ----------
+ * For glitches that last a frame or two (a flash, a flicker): each new picture the GPU renderer presents is copied,
+ * GPU to GPU (cheap: no read-back, no wait), into a ring of n textures; a report (L3 + R3, F12) writes them out as
+ * rec_NNN.bmp, oldest first, with the time of each in rec.txt. Off by default (n textures of the picture's size:
+ * ~1.2 MB each of GPU memory). Game thread only, like the present. */
+typedef struct rec_slot { ID3D11Texture2D *tex; int w, h; double t; unsigned seq; } rec_slot;
+static rec_slot *rec;
+static int rec_n = -1;
+static unsigned rec_seq;
+
+void display_record_texture(void *texture, int w, int h)
+{
+    rec_slot *s;
+    D3D11_TEXTURE2D_DESC td;
+    D3D11_BOX box;
+    if (rec_n < 0) {
+        const char *e = getenv("DOTR_RECORDER");
+        rec_n = e ? atoi(e) : 0;
+        if (rec_n > 600) rec_n = 600;
+        if (rec_n > 0 && !(rec = (rec_slot *)calloc((size_t)rec_n, sizeof *rec))) rec_n = 0;
+        if (rec_n > 0) hw_log(2, "display: recording the last %d pictures for reports", rec_n);
+    }
+    if (rec_n <= 0 || !texture || !dev || !ctx || w <= 0 || h <= 0) return;
+    s = &rec[rec_seq % (unsigned)rec_n];
+    if (s->tex && (s->w < w || s->h < h)) { ID3D11Texture2D_Release(s->tex); s->tex = NULL; }
+    if (!s->tex) {
+        ID3D11Texture2D_GetDesc((ID3D11Texture2D *)texture, &td);
+        td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1; td.SampleDesc.Count = 1;
+        td.SampleDesc.Quality = 0; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = 0; td.CPUAccessFlags = 0; td.MiscFlags = 0;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &td, NULL, &s->tex))) { s->tex = NULL; return; }
+        s->w = w; s->h = h;
+    }
+    box.left = 0; box.top = 0; box.front = 0; box.right = (UINT)w; box.bottom = (UINT)h; box.back = 1;
+    ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)s->tex, 0, 0, 0, 0, (ID3D11Resource *)texture, 0, &box);
+    s->w = w; s->h = h; s->t = display_now_ms(); s->seq = ++rec_seq;
+}
+
+int gfx_write_bmp(const char *path, const hw_u32 *rgba, int w, int h);
+
+/* write the recording into dir (rec_000.bmp ... oldest first); the number of pictures written */
+int display_dump_recording(const char *dir)
+{
+    unsigned first, i;
+    int written = 0;
+    char path[MAX_PATH];
+    FILE *idx;
+    hw_u32 *buf = NULL;
+    size_t cap = 0;
+    double t_last;
+    if (rec_n <= 0 || !rec_seq || !dev || !ctx) return 0;
+    first = rec_seq > (unsigned)rec_n ? rec_seq - (unsigned)rec_n : 0;
+    t_last = rec[(rec_seq - 1) % (unsigned)rec_n].t;
+    snprintf(path, sizeof path, "%s\\rec.txt", dir);
+    idx = fopen(path, "w");
+    if (idx) fprintf(idx, "the last %u new pictures before the report, oldest first (ms before the newest)\n", rec_seq - first);
+    for (i = first; i < rec_seq; i++) {
+        rec_slot *s = &rec[i % (unsigned)rec_n];
+        ID3D11Texture2D *stage = NULL;
+        D3D11_TEXTURE2D_DESC td;
+        D3D11_MAPPED_SUBRESOURCE m;
+        int y, x, bgra;
+        if (!s->tex) continue;
+        ID3D11Texture2D_GetDesc(s->tex, &td);
+        bgra = td.Format == DXGI_FORMAT_B8G8R8A8_UNORM || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ; td.MiscFlags = 0;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &td, NULL, &stage))) continue;
+        ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)stage, (ID3D11Resource *)s->tex);
+        if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)stage, 0, D3D11_MAP_READ, 0, &m))) {
+            if ((size_t)s->w * (size_t)s->h > cap) { free(buf); cap = (size_t)s->w * (size_t)s->h; buf = (hw_u32 *)malloc(cap * 4); }
+            if (buf) {
+                for (y = 0; y < s->h; y++) {
+                    const hw_u32 *row = (const hw_u32 *)((const unsigned char *)m.pData + (size_t)y * m.RowPitch);
+                    for (x = 0; x < s->w; x++) {
+                        hw_u32 p = row[x];
+                        buf[y * s->w + x] = bgra ? ((p & 0xFF00FF00u) | ((p >> 16) & 0xFF) | ((p & 0xFF) << 16)) : p;
+                    }
+                }
+                snprintf(path, sizeof path, "%s\\rec_%03d.bmp", dir, written);
+                if (gfx_write_bmp(path, buf, s->w, s->h)) {
+                    if (idx) fprintf(idx, "rec_%03d.bmp  %8.1f ms\n", written, s->t - t_last);
+                    written++;
+                }
+            }
+            ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)stage, 0);
+        }
+        ID3D11Texture2D_Release(stage);
+    }
+    free(buf);
+    if (idx) fclose(idx);
+    return written;
+}

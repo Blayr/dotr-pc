@@ -21,6 +21,7 @@
 
 /* lane C's gfx hooks (gfx/gfx.h) */
 int gfx_save_picture(const char *png_path);
+int gfx_dump_recording(const char *dir);
 void gfx_capture_to(const char *dir);
 int gfx_capture_now(const char *dir);
 void gfx_set_f12_handler(void (*fn)(void));
@@ -644,6 +645,7 @@ static void report_make(const char *kind, const char *why, const char *callpath,
     if (picture) {
         snprintf(path, MAX_PATH, "%s\\picture.png", dir);
         gfx_save_picture(path);
+        gfx_dump_recording(dir);   /* recorder=<n>: the last n pictures, for a glitch already gone */
     }
     if (capture == 1) gfx_capture_to(dir);
     else if (capture == 2) gfx_capture_now(dir);
