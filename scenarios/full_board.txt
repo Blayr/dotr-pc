@@ -1,28 +1,28 @@
 # A full board: five face-up monsters and five face-down magic/trap cards a side (the most units the game allows:
-# slots 1-5 monsters, 6-10 magic and traps), for the duel board's speed. The board shows the 3D model only of the
-# unit under the cursor.
+# slots 1-5 monsters, 6-10 magic and traps), for the duel board's speed. Monsters on the middle rows so the camera
+# (which does not zoom out far) shows both sides' 3D models.
 seed 7
 decks 48 49
 lp 8000 8000
-unit 0 Blue-Eyes_White_Dragon   1 5
-unit 0 Dark_Magician            2 5
-unit 0 Summoned_Skull           4 5
-unit 0 Gaia_The_Fierce_Knight   5 5
+unit 0 Blue-Eyes_White_Dragon   1 4
+unit 0 Dark_Magician            2 4
 unit 0 Larvae_Moth              3 4
-unit 0 Dark_Hole                0 6 down
-unit 0 Raigeki                  1 6 down
-unit 0 Mirror_Force             2 6 down
-unit 0 Book_of_Secret_Arts      4 6 down
-unit 0 Horn_of_the_Unicorn      5 6 down
-unit 1 Red-Eyes_B._Dragon       1 1
-unit 1 Celtic_Guardian          2 1
-unit 1 Mystical_Elf             4 1
-unit 1 Hunter_Spider            5 1
+unit 0 Summoned_Skull           4 4
+unit 0 Gaia_The_Fierce_Knight   5 4
+unit 0 Dark_Hole                1 5 down
+unit 0 Raigeki                  2 5 down
+unit 0 Mirror_Force             3 5 down
+unit 0 Book_of_Secret_Arts      4 5 down
+unit 0 Horn_of_the_Unicorn      5 5 down
+unit 1 Red-Eyes_B._Dragon       1 2
+unit 1 Celtic_Guardian          2 2
 unit 1 Rhaimundos_of_the_Red_Sword 3 2
-unit 1 Dark_Hole                0 0 down
-unit 1 Raigeki                  1 0 down
-unit 1 Mirror_Force             2 0 down
-unit 1 Book_of_Secret_Arts      4 0 down
-unit 1 Horn_of_the_Unicorn      5 0 down
-cursor 3 4                      # on Larvae Moth
-camera 450 0x2800                 # pulled back: the whole board in view
+unit 1 Mystical_Elf             4 2
+unit 1 Hunter_Spider            5 2
+unit 1 Dark_Hole                1 1 down
+unit 1 Raigeki                  2 1 down
+unit 1 Mirror_Force             3 1 down
+unit 1 Book_of_Secret_Arts      4 1 down
+unit 1 Horn_of_the_Unicorn      5 1 down
+cursor 3 4                      # on Larvae Moth (the unit under the cursor gets the info panel)
+camera 330 0x2600               # a little farther than the game's 200 0x2000

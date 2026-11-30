@@ -53,7 +53,8 @@ static int s_nunits;
 static char s_deck[2][40][48];
 static int s_ndeck[2], s_deck_done[2];
 static char s_path[MAX_PATH];
-static unsigned s_placed_at;
+static unsigned s_placed_at, s_next_at;
+static int s_next;
 static uint8_t *s_made[24];
 static int s_nmade;
 
@@ -188,7 +189,7 @@ void rt_scn_tick(void)
 {
     int i, act = ACT;
     char name[96];
-    if (s_on && s_placed && rt_vblanks() == s_placed_at + 150) {   /* what came of the units' 3D models */
+    if (s_on && s_placed == 2 && rt_vblanks() == s_placed_at) {   /* what came of the units' 3D models */
         int SzModel_IsModelDisp(int index), SzModel_IsModelStandby(int index), SzModel_IsModelLoading(int index);
         for (i = 0; i < s_nmade; i++) {
             const uint8_t *r = s_made[i];
@@ -240,42 +241,61 @@ void rt_scn_tick(void)
             }
         }
     }
-    if (!s_on || s_placed) return;
-    if (!((act >= 0x43 && act <= 0x46) || act == 0x18)) return;
-    s_placed = 1;
-    s_placed_at = rt_vblanks();
-    for (i = 0; i < 2; i++)
-        if (s_lp[i] >= 0) *(volatile uint16_t *)(uintptr_t)(SIDE(i) + 0x33A) = (uint16_t)(s_lp[i] > 9999 ? 9999 : s_lp[i]);
-    for (i = 0; i < s_nunits; i++) {
-        scn_unit *u = &s_units[i];
-        int c = card_of(u->card);
+    if (!s_on || s_placed == 2) return;
+    if (!s_placed) {   /* the first calm moment (the first turn's hand screen or board): life points, view, then units */
+        if (!((act >= 0x43 && act <= 0x46) || act == 0x18)) return;
+        s_placed = 1;
+        s_placed_at = rt_vblanks();
+        s_next = 0;
+        s_next_at = rt_vblanks() + 30;
+        for (i = 0; i < 2; i++)
+            if (s_lp[i] >= 0) *(volatile uint16_t *)(uintptr_t)(SIDE(i) + 0x33A) = (uint16_t)(s_lp[i] > 9999 ? 9999 : s_lp[i]);
+        {   /* side 0's camera (orbit around the cursor: cameraOrbit +0x1D0 distance, +0x1D8 pitch; the game starts at
+             * 200, 0x2000) and board cursor; SzDuel_SetPlayerCur puts both into the view */
+            int SzDuel_SetPlayerCur(int player, int x, int z);
+            int cx = s_cursor[0] >= 0 ? s_cursor[0] : *(volatile uint8_t *)(uintptr_t)(SIDE(0) + 0x33D);
+            int cz = s_cursor[0] >= 0 ? s_cursor[1] : *(volatile uint8_t *)(uintptr_t)(SIDE(0) + 0x33E);
+            if (s_cam[0] >= 0) {
+                *(volatile int32_t *)(uintptr_t)(SIDE(0) + 0x1D0) = s_cam[0];
+                *(volatile int32_t *)(uintptr_t)(SIDE(0) + 0x1D8) = s_cam[1];
+            }
+            if (s_cam[0] >= 0 || s_cursor[0] >= 0) SzDuel_SetPlayerCur(0, cx, cz);
+        }
+        return;
+    }
+    /* one unit at a time, as summons come (all at once, the game loaded every 3D model in one field and the picture
+     * stood still for seconds): the next once the last one's model has loaded and 40 fields have passed. Each is
+     * added (SzDuel_AddUnit) and, face up, opened (TaUtil_DoOpen). Not Ta_UnitFade: at the end of its fade the
+     * board sets the model's display mode from a global that is not 1 here, and the model stays hidden */
+    if (s_next < s_nunits) {
+        int SzModel_IsModelLoading(int index);
+        void TaUtil_DoOpen(int side, int unit, int flip);
+        scn_unit *u = &s_units[s_next];
+        int c;
         uint8_t *r;
-        if (c < 0) continue;
+        if (rt_vblanks() < s_next_at) return;
+        if (s_nmade && SzModel_IsModelLoading(s_made[s_nmade - 1][0x46])) return;
+        s_next++;
+        s_next_at = rt_vblanks() + 40;
+        if ((c = card_of(u->card)) < 0) return;
         r = (uint8_t *)SzDuel_AddUnit(u->side, u->x, u->z, c, 0);
-        if (!r) { hw_log(1, "scenario: could not put %s (%d) at %d,%d for side %d", u->card, c, u->x, u->z, u->side); continue; }
-        /* as a face-up / defence unit's record reads in a duel: status fOpen + fOpenF (0x14), fDefense + fDefenseF
-         * (0x28); the open/defence rates done (255); face up, the 3D model's control mode on and fully shown */
-        r[0x42] = (uint8_t)u->x; r[0x43] = (uint8_t)u->z;   /* where it moves to: here (AddUnit leaves 7,7, off the board) */
-        if (u->up) { r[0x57] |= 0x14; r[0x54] = 255; r[0x4F] = 1; r[0x51] = 0x80; r[0x53] = 0x80; }
-        if (u->def) { r[0x57] |= 0x28; r[0x55] = 255; }
+        if (!r) { hw_log(1, "scenario: could not put %s (%d) at %d,%d for side %d", u->card, c, u->x, u->z, u->side); return; }
+        r[0x42] = (uint8_t)u->x; r[0x43] = (uint8_t)u->z;   /* where it moves to: here (AddUnit leaves 7,7) */
         known(c);
+        if (u->up) {   /* opened the game's way (the 3D model fades in); the card's flip animated from face down
+                        * (openRate 0 -> 255 by nOpenFlip = +1, bits 4-5 of 0x56) */
+            TaUtil_DoOpen(u->side, r[0x45], 1);
+            r[0x54] = 0;
+            r[0x56] = (uint8_t)((r[0x56] & ~0x30) | 0x10);
+        }
+        if (u->def) { r[0x57] |= 0x28; r[0x55] = 255; }
         if (u->fused) rt_fusion_mark(r, c);
         if (s_nmade < 24) s_made[s_nmade++] = r;
         hw_log(2, "scenario: side %d slot %u: %s (%d) at %d,%d%s%s%s", u->side, r[0x45], rt_card_name(c, name, sizeof name) ? name : "?", c,
                u->x, u->z, u->up ? " face up" : " face down", u->def ? " defence" : "", u->fused ? " fused" : "");
+        return;
     }
-    {   /* side 0's camera (orbit around the cursor: cameraOrbit +0x1D0 distance, +0x1D8 pitch; the game starts at 200,
-         * 0x2000) and board cursor (only the unit under it, and the leaders, show their 3D models); SzDuel_SetPlayerCur
-         * puts both into the view */
-        int SzDuel_SetPlayerCur(int player, int x, int z);
-        int cx = s_cursor[0] >= 0 ? s_cursor[0] : *(volatile uint8_t *)(uintptr_t)(SIDE(0) + 0x33D);
-        int cz = s_cursor[0] >= 0 ? s_cursor[1] : *(volatile uint8_t *)(uintptr_t)(SIDE(0) + 0x33E);
-        if (s_cam[0] >= 0) {
-            *(volatile int32_t *)(uintptr_t)(SIDE(0) + 0x1D0) = s_cam[0];
-            *(volatile int32_t *)(uintptr_t)(SIDE(0) + 0x1D8) = s_cam[1];
-        }
-        if (s_cam[0] >= 0 || s_cursor[0] >= 0) SzDuel_SetPlayerCur(0, cx, cz);
-    }
+    s_placed = 2;
     {   /* the fusions among side 0's scenario deck cards (writing fusion tests): the game's own table */
         unsigned int Fusion(int a, int b);
         int a, b, ca, cb;
@@ -303,4 +323,5 @@ void rt_scn_tick(void)
         hw_log(2, "scenario: side %d's hand: %s", i, line);
     }
     hw_log(2, "scenario: board set (frame %u, duel step %02x)", rt_vblanks(), act);
+    s_placed_at = rt_vblanks() + 150;   /* the units' model states to the log then */
 }
