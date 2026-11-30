@@ -1,7 +1,7 @@
 enable_language(RC)
 # The icon (both exes): -DDOTR_ICON=..., else the DOTR_ICON environment variable, else a private icon kept next to the
-# repository (../DotR-PC-private/dotr.ico, never committed), else loader/dotr.ico (a heraldic rose drawn by
-# loader/make_icon.py). Looked up on every configure.
+# repository (../DotR-PC-private/dotr.ico, never committed: loader/game_icon.py makes it from your disc), else
+# loader/dotr.ico (a heraldic rose drawn by loader/make_icon.py). Looked up on every configure.
 if(NOT DEFINED DOTR_ICON)
   set(DOTR_ICON "$ENV{DOTR_ICON}")
   if(NOT DOTR_ICON AND EXISTS "${CMAKE_SOURCE_DIR}/../DotR-PC-private/dotr.ico")
