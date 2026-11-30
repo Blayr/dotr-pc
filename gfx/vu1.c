@@ -362,6 +362,13 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
     r->writes_vf = r->writes_acc = r->sets_mac = r->sets_clip = 0;
     *nreads = 0;
 #define BCAST(x) do { u32 _b = (x); tv.u[0] = tv.u[1] = tv.u[2] = tv.u[3] = _b; } while (0)
+    /* a field of a VF register to all four lanes: the whole register loaded and shuffled. Taken as vt->u[bc], the
+     * compiler loaded 16 bytes from the field's address, which overlaps the next register: a register the previous
+     * pair had just stored, and a load straddling two stores is not forwarded (a stall on many FMACs) */
+#define BCASTF(v, f) do { __m128i _r = _mm_loadu_si128((const __m128i *)(v)->u); \
+        switch (f) { case 0: _r = _mm_shuffle_epi32(_r, 0x00); break; case 1: _r = _mm_shuffle_epi32(_r, 0x55); break; \
+                     case 2: _r = _mm_shuffle_epi32(_r, 0xAA); break; default: _r = _mm_shuffle_epi32(_r, 0xFF); break; } \
+        _mm_storeu_si128((__m128i *)tv.u, _r); } while (0)
 #define FULLT() (tv = *vt)
 #define RD(x) (reads[(*nreads)++] = (x))
     if (op < 0x3C) {
@@ -369,7 +376,7 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
         int kind = -1, acc = 0;
         RD(fs);
         if (op < 0x1C) {
-            BCAST(vt->u[bc]); RD(ft);
+            BCASTF(vt, bc); RD(ft);
             switch (op >> 2) {
             case 0: kind = OP_ADD; break; case 1: kind = OP_SUB; break; case 2: kind = OP_MADD; break;
             case 3: kind = OP_MSUB; break; case 4: kind = OP_MAX; break; case 5: kind = OP_MINI; break;
@@ -398,8 +405,9 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
             case 0x2E: { /* OPMSUB: fd.xyz = ACC - fs.yzx * ft.zxy */
                 vu_vec a, sv;
                 RD(ft); RD(REG_ACC);
-                a.u[0] = vs->u[1]; a.u[1] = vs->u[2]; a.u[2] = vs->u[0]; a.u[3] = vs->u[3];
-                sv.u[0] = vt->u[2]; sv.u[1] = vt->u[0]; sv.u[2] = vt->u[1]; sv.u[3] = vt->u[3];
+                /* whole registers shuffled (field-by-field copies loaded across register boundaries: no forwarding) */
+                _mm_storeu_si128((__m128i *)a.u, _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)vs->u), _MM_SHUFFLE(3, 0, 2, 1)));
+                _mm_storeu_si128((__m128i *)sv.u, _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)vt->u), _MM_SHUFFLE(3, 1, 0, 2)));
                 fmac(r, OP_MSUB, dest, &a, &sv, 0, (int)fd, flagless);
                 return;
             }
@@ -416,7 +424,7 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
         int kind = -1, acc = 1;
         RD(fs);
         if (ext < 0x10 || (ext >= 0x18 && ext < 0x1C)) {
-            BCAST(vt->u[bc]); RD(ft);
+            BCASTF(vt, bc); RD(ft);
             switch (ext >> 2) {
             case 0: kind = OP_ADD; break; case 1: kind = OP_SUB; break; case 2: kind = OP_MADD; break;
             case 3: kind = OP_MSUB; break; case 6: kind = OP_MUL; break;
@@ -472,8 +480,8 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
         case 0x2E: { /* OPMULA: ACC.xyz = fs.yzx * ft.zxy */
             vu_vec a, sv;
             RD(ft);
-            a.u[0] = vs->u[1]; a.u[1] = vs->u[2]; a.u[2] = vs->u[0]; a.u[3] = vs->u[3];
-            sv.u[0] = vt->u[2]; sv.u[1] = vt->u[0]; sv.u[2] = vt->u[1]; sv.u[3] = vt->u[3];
+            _mm_storeu_si128((__m128i *)a.u, _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)vs->u), _MM_SHUFFLE(3, 0, 2, 1)));
+            _mm_storeu_si128((__m128i *)sv.u, _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)vt->u), _MM_SHUFFLE(3, 1, 0, 2)));
             fmac(r, OP_MUL, dest, &a, &sv, 1, 0, flagless);
             return;
         }
@@ -484,6 +492,7 @@ static __forceinline void exec_upper(u32 w, upper_res *r, int *reads, int *nread
         if (kind >= 0) fmac(r, kind, dest, vs, &tv, acc, 0, flagless);
     }
 #undef BCAST
+#undef BCASTF
 #undef FULLT
 #undef RD
 }
@@ -564,7 +573,7 @@ static __forceinline void exec_lower(u32 w, u32 pc, lower_res *r, int *reads, in
             case 0x31: /* MR32 */
                 RD(is);
                 r->writes_vf = it != 0; r->reg = (int)it; r->dest = dest;
-                r->val.u[0] = vs->u[1]; r->val.u[1] = vs->u[2]; r->val.u[2] = vs->u[3]; r->val.u[3] = vs->u[0];
+                _mm_storeu_si128((__m128i *)r->val.u, _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)vs->u), _MM_SHUFFLE(0, 3, 2, 1)));
                 break;
             case 0x34: /* LQI ft, (is++) */
                 r->writes_vf = it != 0; r->reg = (int)it; r->dest = dest; memcpy(&r->val, vmem(vi[is]), 16);
