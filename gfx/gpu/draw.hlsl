@@ -120,23 +120,44 @@ uint clut_lookup(Prim p, uint idx, bool is4)
     }
 }
 
+// One texel. Each format calls its own address function: the generic gs_locate (a switch on the format) inside
+// every case made fxc inline the whole switch per case and per bilinear tap (most of a 550 KB shader, which did not
+// fit the GPU's instruction cache). The values are the same as gs_read_pixel's.
+uint tread32(uint bp, uint bw, uint x, uint y)  { return tmem.Load(gs_addr32(bp, bw, x, y) * 4); }
+uint tread32z(uint bp, uint bw, uint x, uint y) { return tmem.Load(gs_addr32z(bp, bw, x, y) * 4); }
+uint tread16(uint psm, uint bp, uint bw, uint x, uint y)
+{
+    uint a = gs_addr16x(bp, bw, x, y, (psm & 8) ? 1u : 0u, (psm & 0x30) == 0x30 ? 24u : 0u);
+    return (tmem.Load((a >> 1) * 4) >> ((a & 1) * 16)) & 0xFFFFu;
+}
+uint tread8(uint bp, uint bw, uint x, uint y) { uint a = gs_addr8(bp, bw, x, y); return (tmem.Load((a >> 2) * 4) >> ((a & 3) * 8)) & 0xFFu; }
+uint tread4(uint bp, uint bw, uint x, uint y) { uint a = gs_addr4(bp, bw, x, y); return (tmem.Load((a >> 3) * 4) >> ((a & 7) * 4)) & 0xFu; }
+
 uint texel_at(Prim p, uint tbp, uint tbw, int x, int y)
 {
     uint v, xx = (uint)x, yy = (uint)y;
-    switch (p.tpsm) {
-    case PSMCT32: case PSMZ32:
-        return tread(p.tpsm, tbp, tbw, xx, yy);
+    [branch] switch (p.tpsm) {
+    case PSMCT32:
+        return tread32(tbp, tbw, xx, yy);
+    case PSMZ32:
+        return tread32z(tbp, tbw, xx, yy);
     case PSMCT24: case PSMZ24:
-        v = tread(p.tpsm, tbp, tbw, xx, yy);
+        v = (p.tpsm == PSMZ24 ? tread32z(tbp, tbw, xx, yy) : tread32(tbp, tbw, xx, yy)) & 0xFFFFFFu;
         return v | (((p.aem && !(v & 0xFFFFFF)) ? 0 : p.ta0) << 24);
     case PSMCT16: case PSMCT16S: case PSMZ16: case PSMZ16S:
-        return expand16(p, tread(p.tpsm, tbp, tbw, xx, yy));
-    case PSMT8: case PSMT8H:
-        return clut_lookup(p, tread(p.tpsm, tbp, tbw, xx, yy), false);
-    case PSMT4: case PSMT4HL: case PSMT4HH:
-        return clut_lookup(p, tread(p.tpsm, tbp, tbw, xx, yy), true);
+        return expand16(p, tread16(p.tpsm, tbp, tbw, xx, yy));
+    case PSMT8:
+        return clut_lookup(p, tread8(tbp, tbw, xx, yy), false);
+    case PSMT8H:
+        return clut_lookup(p, tread32(tbp, tbw, xx, yy) >> 24, false);
+    case PSMT4:
+        return clut_lookup(p, tread4(tbp, tbw, xx, yy), true);
+    case PSMT4HL:
+        return clut_lookup(p, (tread32(tbp, tbw, xx, yy) >> 24) & 0xFu, true);
+    case PSMT4HH:
+        return clut_lookup(p, tread32(tbp, tbw, xx, yy) >> 28, true);
     default:
-        return tread(PSMCT32, tbp, tbw, xx, yy);
+        return tread32(tbp, tbw, xx, yy);
     }
 }
 
@@ -162,28 +183,39 @@ uint sample_tex(Prim p, precise float u, precise float v, int lod)
         w = max(w >> l, 1); h = max(h >> l, 1);
         u = u / (float)(1 << lod); v = v / (float)(1 << lod);
     }
-    if (!lin) {
-        int x = wrapc((int)ceil(u) - 1, w, p.wms, p.minu, p.maxu);   // the lower texel on a border (gs_draw.c inear)
-        int y = wrapc((int)ceil(v) - 1, h, p.wmt, p.minv, p.maxv);
-        return texel_at(p, tbp, tbw, x, y);
-    } else {
-        precise float fu = u - 0.5f, fv = v - 0.5f;
-        int x0 = (int)floor(fu), y0 = (int)floor(fv);
-        precise float ru = (fu - (float)x0) * 16.0f, rv = (fv - (float)y0) * 16.0f;
-        int au = (int)ru, av = (int)rv;
-        int xa = wrapc(x0, w, p.wms, p.minu, p.maxu), xb = wrapc(x0 + 1, w, p.wms, p.minu, p.maxu);
-        int ya = wrapc(y0, h, p.wmt, p.minv, p.maxv), yb = wrapc(y0 + 1, h, p.wmt, p.minv, p.maxv);
-        uint t00 = texel_at(p, tbp, tbw, xa, ya), t10 = texel_at(p, tbp, tbw, xb, ya);
-        uint t01 = texel_at(p, tbp, tbw, xa, yb), t11 = texel_at(p, tbp, tbw, xb, yb);
-        uint outv = 0;
-        int k;
-        for (k = 0; k < 32; k += 8) {
-            int c00 = (t00 >> k) & 0xFF, c10 = (t10 >> k) & 0xFF, c01 = (t01 >> k) & 0xFF, c11 = (t11 >> k) & 0xFF;
-            int top = c00 * (16 - au) + c10 * au, bot = c01 * (16 - au) + c11 * au;
-            int c = (top * (16 - av) + bot * av) >> 8;
-            outv |= (uint)c << k;
+    {
+        // nearest: the lower texel on a border (gs_draw.c inear); bilinear: the four around the sample point. The fetches
+        // unrolled (their loads overlap); the texel code is small since texel_at calls the format's own addressing.
+        int xa, xb, ya, yb, au = 0, av = 0, n, k;
+        uint t00 = 0, t10 = 0, t01 = 0, t11 = 0;
+        if (!lin) {
+            xa = wrapc((int)ceil(u) - 1, w, p.wms, p.minu, p.maxu); xb = xa;
+            ya = wrapc((int)ceil(v) - 1, h, p.wmt, p.minv, p.maxv); yb = ya;
+            n = 1;
+        } else {
+            precise float fu = u - 0.5f, fv = v - 0.5f;
+            int x0 = (int)floor(fu), y0 = (int)floor(fv);
+            precise float ru = (fu - (float)x0) * 16.0f, rv = (fv - (float)y0) * 16.0f;
+            au = (int)ru; av = (int)rv;
+            xa = wrapc(x0, w, p.wms, p.minu, p.maxu); xb = wrapc(x0 + 1, w, p.wms, p.minu, p.maxu);
+            ya = wrapc(y0, h, p.wmt, p.minv, p.maxv); yb = wrapc(y0 + 1, h, p.wmt, p.minv, p.maxv);
+            n = 4;
         }
-        return outv;
+        [unroll] for (k = 0; k < 4; k++) if (k < n) {
+            uint t = texel_at(p, tbp, tbw, (k & 1) ? xb : xa, (k & 2) ? yb : ya);
+            if (k == 0) t00 = t; else if (k == 1) t10 = t; else if (k == 2) t01 = t; else t11 = t;
+        }
+        if (!lin) return t00;
+        {
+            uint outv = 0;
+            [unroll] for (k = 0; k < 32; k += 8) {
+                int c00 = (t00 >> k) & 0xFF, c10 = (t10 >> k) & 0xFF, c01 = (t01 >> k) & 0xFF, c11 = (t11 >> k) & 0xFF;
+                int top = c00 * (16 - au) + c10 * au, bot = c01 * (16 - au) + c11 * au;
+                int c = (top * (16 - av) + bot * av) >> 8;
+                outv |= (uint)c << k;
+            }
+            return outv;
+        }
     }
 }
 
@@ -225,13 +257,37 @@ int tri_lod(Prim p, float q)
     return -1;
 }
 
-void put_pixel(Prim p, int x, int y, int r, int g, int b, int a, uint z, int f, float u, float v, int lod)
+// The tests that need no colour: SCANMSK, the destination alpha test and the depth test (z clamped to ZMAX first).
+// A pixel failing any of them writes nothing whatever its colour or alpha test, so they run before the texture,
+// fog and the other attributes are worked out (most of the intro's 76-deep overdraw fails the depth test). The
+// interlock DXVK puts around the whole shader makes every pixel of a covered spot wait for the ones before it, so
+// what a failing pixel skips is time the later ones do not wait.
+bool pix_early(Prim p, int x, int y, inout uint z)
 {
-    int write_fb = 1, write_z = !p.zmsk, write_rgb_only = 0, ad = 0;
+    if ((p.scanmsk & 3) == 2 && !(y & 1)) return false;
+    if ((p.scanmsk & 3) == 3 && (y & 1)) return false;
+    if (p.date && p.fpsm != PSMCT24 && p.fpsm != PSMZ24) {
+        uint dv = buf_get(p.fpsm, p.fbp, p.fbw, x, y);
+        int bit = is16(p.fpsm) ? (int)((dv >> 15) & 1) : (int)((dv >> 31) & 1);
+        if (bit != p.datm) return false;
+    }
+    if (z > p.zmax) z = p.zmax;
+    if (p.zte) {
+        if (p.ztst == 0) return false;
+        if (p.ztst >= 2) {
+            uint zaddr_v = buf_get(p.zpsm, p.zbp, p.fbw, x, y);
+            if (p.zpsm == PSMZ24) zaddr_v &= 0xFFFFFF;
+            if (p.ztst == 2 ? z < zaddr_v : z <= zaddr_v) return false;
+        }
+    }
+    return true;
+}
+
+// The rest of put_pixel, for a pixel pix_early passed (z already clamped)
+void pix_late(Prim p, int x, int y, int r, int g, int b, int a, uint z, int f, float u, float v, int lod)
+{
+    int write_fb = 1, write_z = !p.zmsk && p.zte, write_rgb_only = 0, ad = 0;
     bool fb16;
-    uint zaddr_v = 0;
-    if ((p.scanmsk & 3) == 2 && !(y & 1)) return;
-    if ((p.scanmsk & 3) == 3 && (y & 1)) return;
     if (p.tme) {
         uint t = sample_tex(p, u, v, lod);
         int tr = t & 0xFF, tg = (t >> 8) & 0xFF, tb = (t >> 16) & 0xFF, ta = t >> 24;
@@ -273,22 +329,6 @@ void put_pixel(Prim p, int x, int y, int r, int g, int b, int a, uint z, int f, 
         }
     }
     fb16 = is16(p.fpsm);
-    if (p.date && p.fpsm != PSMCT24 && p.fpsm != PSMZ24) {
-        uint dv = buf_get(p.fpsm, p.fbp, p.fbw, x, y);
-        int bit = fb16 ? (int)((dv >> 15) & 1) : (int)((dv >> 31) & 1);
-        if (bit != p.datm) return;
-    }
-    if (z > p.zmax) z = p.zmax;
-    if (p.zte) {
-        if (p.ztst == 0) return;
-        if (p.ztst >= 2) {
-            zaddr_v = buf_get(p.zpsm, p.zbp, p.fbw, x, y);
-            if (p.zpsm == PSMZ24) zaddr_v &= 0xFFFFFF;
-            if (p.ztst == 2 ? z < zaddr_v : z <= zaddr_v) return;
-        }
-    } else {
-        write_z = 0;
-    }
     if (p.abe && !(p.pabe && !(a & 0x80))) {
         uint dcol, d = buf_get(p.fpsm, p.fbp, p.fbw, x, y);
         int cs[3], cd[3], outc[3], k, cc;
@@ -373,37 +413,62 @@ void attrs(Vtx v, out float fa[10])
     fa[5] = v.s; fa[6] = v.t; fa[7] = v.q; fa[8] = (float)v.u; fa[9] = (float)v.v;
 }
 
+void put_pixel(Prim p, int x, int y, int r, int g, int b, int a, uint z, int f, float u, float v, int lod)
+{
+    if (pix_early(p, x, y, z)) pix_late(p, x, y, r, g, b, a, z, f, u, v, lod);
+}
+
 #ifdef CLOSED_FORM
+// An edge function dx * ey - dy * ex exactly in 32-bit integers: w = hi * 256 + lo with 0 <= lo < 256. Coordinates
+// are 12.4 within +-2^16 and pixels below 2^15, so every product here is under 2^27. The same integer the double
+// arithmetic gave (it was exact too: all values under 2^53), without double maths for pixels that fail coverage.
+void edge_w(int dx, int dy, int ex, int ey, out int hi, out int lo)
+{
+    int t1 = dx * (ey >> 8) - dy * (ex >> 8);
+    int t0 = dx * (ey & 255) - dy * (ex & 255);
+    hi = t1 + (t0 >> 8); lo = t0 & 255;
+}
+bool edge_out(int hi, int lo, int tl) { return hi < 0 || (hi == 0 && lo == 0 && !tl); }
+double edge_d(int hi, int lo) { return (double)hi * 256.0 + (double)lo; }
+
 // Each pixel's values straight from the edge functions at that pixel (the formula tri_rows uses for a row's first
 // pixel), with no stepping along the row.
 void tri_pixel(Prim p, int x, int y)
 {
     Vtx A = p.v0, B = p.v1, C = p.v2;
     precise double inv = asdouble(p.inv_lo, p.inv_hi);
-    precise double py = (double)(y * 16), px = (double)(x * 16);
-    precise double w0 = (double)(C.x - B.x) * (py - (double)B.y) - (double)(C.y - B.y) * (px - (double)B.x);
-    precise double w1 = (double)(A.x - C.x) * (py - (double)C.y) - (double)(A.y - C.y) * (px - (double)C.x);
-    precise double w2 = (double)(B.x - A.x) * (py - (double)A.y) - (double)(B.y - A.y) * (px - (double)A.x);
+    int py = y * 16, px = x * 16, h0, l0, h1, l1, h2, l2;
+    precise double w0, w1, w2;
     float fa[10], fb[10], fc[10];
     precise float fcur[10];
     precise double zcur;
     uint zp;
     int k;
     if (x < p.x0 || x >= p.x1 || y < p.y0 || y >= p.y1) discard;   // setup_tri's box, clipped to the scissor
-    if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0 || (w0 == 0.0 && !p.tl0) || (w1 == 0.0 && !p.tl1) || (w2 == 0.0 && !p.tl2)) discard;
-    attrs(A, fa); attrs(B, fb); attrs(C, fc);
+    edge_w(C.x - B.x, C.y - B.y, px - B.x, py - B.y, h0, l0);
+    edge_w(A.x - C.x, A.y - C.y, px - C.x, py - C.y, h1, l1);
+    edge_w(B.x - A.x, B.y - A.y, px - A.x, py - A.y, h2, l2);
+    if (edge_out(h0, l0, p.tl0) || edge_out(h1, l1, p.tl1) || edge_out(h2, l2, p.tl2)) discard;
+    w0 = edge_d(h0, l0); w1 = edge_d(h1, l1); w2 = edge_d(h2, l2);
     zcur = (w0 * (double)A.z + w1 * (double)B.z + w2 * (double)C.z) * inv;
-    for (k = 0; k < p.nf; k++) {
-        precise double sv = (w0 * (double)fa[k] + w1 * (double)fb[k] + w2 * (double)fc[k]) * inv;
-        fcur[k] = (float)sv;
+    zp = (A.z == B.z && B.z == C.z) ? A.z   // one depth on every vertex: exactly that depth (gs_draw.c tri_rows)
+       : zcur >= 4294967295.0 ? 0xFFFFFFFFu : zcur <= 0.0 ? 0u : (uint)zcur;
+    if (!pix_early(p, x, y, zp)) return;   // the depth and destination alpha tests before the other attributes
+    attrs(A, fa); attrs(B, fb); attrs(C, fc);
+    // only the attributes this primitive uses: colours when Gouraud shaded, fog when FGE, s t q when textured with
+    // STQ, u v when textured with UV (each is the same double arithmetic as before; the others were never read)
+    [loop] for (k = 0; k < p.nf; k++) {
+        bool used = k < 4 ? p.iip != 0 : k == 4 ? p.fge != 0 : k < 8 ? p.fst == 0 : p.fst != 0;
+        if (used) {
+            precise double sv = (w0 * (double)fa[k] + w1 * (double)fb[k] + w2 * (double)fc[k]) * inv;
+            fcur[k] = (float)sv;
+        } else fcur[k] = 0.0f;
     }
     {
         int r, g, b, a, f;
         float u = 0, v = 0;
         if (p.iip) { r = (int)fcur[0]; g = (int)fcur[1]; b = (int)fcur[2]; a = (int)fcur[3]; }
         else { r = p.vflat.r; g = p.vflat.g; b = p.vflat.b; a = p.vflat.a; }
-        zp = (A.z == B.z && B.z == C.z) ? A.z   // one depth on every vertex: exactly that depth (gs_draw.c tri_rows)
-           : zcur >= 4294967295.0 ? 0xFFFFFFFFu : zcur <= 0.0 ? 0u : (uint)zcur;
         f = (int)fcur[4];
         if (p.tme) {
             if (p.fst) { u = fcur[8] / 16.0f; v = fcur[9] / 16.0f; }
@@ -414,7 +479,7 @@ void tri_pixel(Prim p, int x, int y)
                 v = fcur[6] * rq * (float)(1 << p.th);
             }
         }
-        put_pixel(p, x, y, r, g, b, a, zp, f, u, v, p.tme ? tri_lod(p, fcur[7]) : -1);
+        pix_late(p, x, y, r, g, b, a, zp, f, u, v, p.tme ? tri_lod(p, fcur[7]) : -1);
     }
 }
 #else
@@ -494,6 +559,7 @@ void ps_main(VSOut i)
     Prim p = prims[i.prim];
     int x = (int)i.pos.x, y = (int)i.pos.y;
     if (x < p.x0 || x >= p.x1 || y < p.y0 || y >= p.y1) discard;   // the primitive's box (clipped to the scissor)
+
     if (p.kind == 0) tri_pixel(p, x, y);
     else if (p.kind == 1) sprite_pixel(p, x, y);
     else put_pixel(p, x, y, p.v0.r, p.v0.g, p.v0.b, p.v0.a, p.v0.z, p.v0.f, p.v0.s, p.v0.t, (int)p.v0.q);   // a point or line pixel (q: its level)

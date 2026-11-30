@@ -538,6 +538,15 @@ int gs_gpu_read_mem_timeout(u32 *dst, unsigned ms)
     return 1;
 }
 
+/* DOTR_GPU_STATS=2: GPU milliseconds so far in draws and in everything else (timestamp queries; after
+ * gs_gpu_finish all of them are in): gfxreplay's per-frame GPU time */
+void gs_gpu_gpu_ms(double *draws, double *other)
+{
+    tq_poll();
+    *draws = fs_gpu_k[0];
+    *other = fs_gpu_k[1] + fs_gpu_k[2] + fs_gpu_k[3];
+}
+
 void gs_gpu_finish(void)
 {
     D3D11_QUERY_DESC qd;

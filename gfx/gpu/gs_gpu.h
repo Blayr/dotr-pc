@@ -54,6 +54,7 @@ u32  gs_gpu_clut_slot(void);   /* gs.clut on the GPU (a new slot when it changed
 void gs_gpu_flush(void);       /* draw what is queued */
 void gs_gpu_stats_field(void);   /* once per field: DOTR_GPU_STATS=1 logs the GPU path's costs every 1000 */
 void gs_gpu_finish(void);      /* ... and wait until the GPU has done everything (timing) */
+void gs_gpu_gpu_ms(double *draws, double *other);   /* DOTR_GPU_STATS=2: GPU ms so far (draws, the rest) */
 
 /* the TV picture (as gs_display_read) into rgba, w x h */
 void gs_gpu_readout(u32 *rgba, int w, int h);
