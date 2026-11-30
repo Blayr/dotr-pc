@@ -36,8 +36,9 @@ static u8 *ring;
 static volatile LONGLONG wpos, rpos;   /* bytes written / consumed (never wrap) */
 static volatile LONG busy, quitting;
 static volatile LONG hold_req, paused;   /* gs_thread_hold: the worker waits between two entries */
-static LONGLONG frame_mark;              /* the queue's end at the game's last sceGsSyncPath */
-static unsigned mark_n, reached_n;       /* that mark's number; the last mark the worker had drawn up to at a hold */
+#define MARKS 64
+static LONGLONG mark_pos[MARKS];         /* the queue's end at each of the game's last sceGsSyncPath calls */
+static unsigned mark_n, reached_n;       /* marks so far; the newest one the worker had drawn up to at a hold */
 static int held;                         /* the game thread holds it (gs_thread_sync returns at once meanwhile) */
 static SRWLOCK lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE cv_work = CONDITION_VARIABLE_INIT, cv_done = CONDITION_VARIABLE_INIT;
@@ -198,8 +199,12 @@ unsigned gs_thread_hold(void)
     while (busy && !paused) SleepConditionVariableSRW(&cv_done, &lock, 10, 0);
     ReleaseSRWLockExclusive(&lock);
     held = 1;
-    /* drawn up to the last frame's end? (64-bit reads: a 32-bit build) */
-    if (InterlockedCompareExchange64(&rpos, 0, 0) >= frame_mark) reached_n = mark_n;
+    {   /* the newest frame end it has drawn up to (64-bit reads: a 32-bit build) */
+        LONGLONG r = InterlockedCompareExchange64(&rpos, 0, 0);
+        unsigned n;
+        for (n = mark_n; n > reached_n && n + MARKS > mark_n; n--)
+            if (mark_pos[n % MARKS] <= r) { reached_n = n; break; }
+    }
     gfx_t_gs_wait += gfx_ms_now() - c0;
     return reached_n;
 }
@@ -210,8 +215,8 @@ unsigned gs_thread_marks(void) { return mark_n; }
 
 void gs_thread_mark(void)
 {
-    frame_mark = InterlockedCompareExchange64(&wpos, 0, 0);   /* the VIF1 worker, its producer, is idle now */
     mark_n++;
+    mark_pos[mark_n % MARKS] = InterlockedCompareExchange64(&wpos, 0, 0);   /* the VIF1 worker, its producer, is idle */
 }
 
 void gs_thread_release(void)

@@ -135,10 +135,23 @@ static void present_gpu(void)
      * worker has drawn up to the game's last sceGsSyncPath (gfx_shown_mark, from the vblank's hold): until then the
      * last picture stands, and no field waits for the worker or the GPU (a GPU-bound battle effect: up to 150 ms).
      * Every 8 fields without a sync at all, read anyway (for anything that never syncs). */
-    static unsigned fields_since, marks_seen;
+    static unsigned fields_since, marks_seen, need;
+    static u64 pend[7];
     u32 now_gen = vif_thread_on ? gfx_shown_mark : gs_write_gen;
+    int reuse;
     if (vif_thread_on && gs_thread_marks() != marks_seen) { marks_seen = gs_thread_marks(); fields_since = 0; }
-    if (tex && gen == now_gen && !memcmp(key, last, sizeof key) && (!vif_thread_on || ++fields_since < 8)) {
+    /* VIF1 on its worker: the game swaps buffers right after sceGsSyncPath, while the GS worker may still be drawing
+     * the frame it now displays (reading it then showed it half drawn: models flickered in battles and on the board).
+     * So display settings that changed wait for the frame end marked when they were seen; a new picture otherwise
+     * once the worker has drawn up to a newer frame end. */
+    if (vif_thread_on) {
+        if (memcmp(key, pend, sizeof key)) { memcpy(pend, key, sizeof key); need = gs_thread_marks(); }
+        if (!tex) reuse = 0;
+        else if ((int)(now_gen - need) < 0) reuse = 1;                       /* the displayed frame is not done yet */
+        else reuse = gen == now_gen && !memcmp(key, last, sizeof key) && ++fields_since < 8;
+        if (reuse && fields_since >= 8 && gs_thread_marks() == marks_seen) reuse = 0;   /* nothing syncs: read anyway */
+    } else reuse = tex && gen == now_gen && !memcmp(key, last, sizeof key);
+    if (reuse) {
         frame_reused++;
     } else {
         tex = NULL;
