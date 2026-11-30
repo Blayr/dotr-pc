@@ -232,7 +232,7 @@
    "file": "rules_ta_effects_2.c",
    "why": "experiments: remember the board unit a fusion puts its result on (violet body, runtime/experiments.c)",
    "old": "                SzDuel_PutUnit(input->target >> 8,  input->target & 0xFF,  input->value);\n",
-   "new": "                SzDuel_PutUnit(input->target >> 8,  input->target & 0xFF,  input->value);\n                if (input->kind == 0x64 && input->value != 999) {   /* experiments: made by a fusion */\n                    void rt_fusion_mark(void *unit, int card);\n                    rt_fusion_mark(lSzDuel_GetUnit(input->target >> 8,  input->target & 0xFF),  input->value);\n                }\n"
+   "new": "                {   /* experiments: the unit a fusion's result becomes (PutUnit's new unit: AddUnit2 may give it\n                     * another slot than the one it replaces) */\n                    void rt_fusion_mark(void *unit, int card);\n                    s32 made = SzDuel_PutUnit(input->target >> 8,  input->target & 0xFF,  input->value);\n                    if (input->kind == 0x64 && input->value != 999) rt_fusion_mark((void *)made,  input->value);\n                }\n"
   },
   {
    "file": "duel_szduel_unit.c",

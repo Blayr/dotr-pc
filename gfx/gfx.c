@@ -363,6 +363,8 @@ void gfx_vblank(int field)
 
 void gfx_pump(void) { if (!cfg.headless) display_pump(); }
 
+void gfx_set_overlay(const char *utf8) { if (!cfg.headless) display_set_overlay(utf8); }
+
 void gfx_movie_frame(const hw_u32 *rgba, int w, int h) { movie_rgba = rgba; movie_w = w; movie_h = h; }
 
 int gfx_window_focused(void) { return cfg.headless ? 0 : display_focused(); }

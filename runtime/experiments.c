@@ -265,13 +265,109 @@ static void ui_tick(void)
     }
 }
 
+static int pick_side = -1, pick_unit = -1;   /* the board unit last picked up (its movement range worked out) */
+static void preview_tick(void);
+
 void rt_ui_note(const char *what, int a, int b, int c, int dd)
 {
+    if (what && !strcmp(what, "CalcUnitMovable")) { pick_side = a; pick_unit = b; }
     if (ui_trace < 0) {
+        rt_on_vblank(preview_tick);
         FILE *flag = fopen("ui-trace.flag", "rb");   /* or a file of that name next to the game (Steam's start) */
         ui_trace = getenv("DOTR_UI_TRACE") != NULL || flag != NULL;
         if (flag) fclose(flag);
         if (ui_trace) rt_on_vblank(ui_tick);
     }
     if (ui_trace && what && strcmp(what, "init")) hw_log(2, "ui: call %s %d %d %d %d", what, a, b, c, dd);
+}
+
+/* ---- the fusion / power-up preview: the whole chain at the top of the picture ----------------------------------
+ * On a human player's turn (duelist id 100 and up), each field:
+ *   - choosing hand cards (duel UI step 0xD57 = 0x43-0x46): the card of theirs on the cursor's cell (the chain goes
+ *     onto it) and the picked hand cards in their pick order (tag bits 12-15);
+ *   - moving a board card (step 0x1D): the card picked up (rt_ui_note CalcUnitMovable) onto the cursor's cell: one
+ *     of theirs, or an opponent's power-up.
+ * Each step as the game works the chain out (Ta_GetComboResult): two monsters fuse (Fusion) or the later one stays;
+ * a monster and a power-up: Do_Chk_Enc says whether it applies (bit 30: the monster becomes another card); anything
+ * else: the later card replaces. Drawn by the window (gfx_set_overlay), names from the disc (rt_card_name). */
+long long SzGame_GetMode(int which);
+unsigned int Fusion(int a, int b);
+int Do_Chk_Enc(int monster, int powerup);
+void *SzDuel_GetCardConstInfo(int card);
+int SzDuel_GetMapUnitID(int x, int z);
+int SzDuel_GetUnitCardNo(int side, int unit);
+const char *rt_card_name(int card, char *out, int cap);
+void gfx_set_overlay(const char *utf8);
+#define ARROW "\xE2\x86\x92"
+
+static int card_kind(int card)
+{
+    const uint8_t *c = card >= 0 && card < 0x400 ? (const uint8_t *)SzDuel_GetCardConstInfo(card) : NULL;
+    return c ? c[0] >> 5 : -1;
+}
+
+static const char *nm(int card, char *buf) { return rt_card_name(card, buf, 64); }
+
+/* the chain of cards c[0..n-1] (c[0] may be 999: no card on the field) as text, a line per step */
+static void chain_text(const int *c, int n, char *out, int cap)
+{
+    char a[64], b[64], r[64];
+    int ret = c[0], i, len = 0;
+    out[0] = 0;
+    for (i = 1; i < n; i++) {
+        int nx = c[i], k0 = ret != 999 ? card_kind(ret) : -1, k1 = card_kind(nx);
+        if (ret == 999) { ret = nx; continue; }
+        if (k0 == 0 && k1 == 0) {
+            unsigned f = Fusion(ret, nx);
+            if (f != 999) len += snprintf(out + len, cap - len, "%s + %s " ARROW " %s\n", nm(ret, a), nm(nx, b), nm((int)f, r)), ret = (int)f;
+            else len += snprintf(out + len, cap - len, "%s + %s " ARROW " no fusion, %s stays\n", nm(ret, a), nm(nx, b), nm(nx, r)), ret = nx;
+        } else if ((k0 == 2 && k1 == 0) || (k0 == 0 && k1 == 2)) {
+            int mon = k0 == 0 ? ret : nx, pu = k0 == 0 ? nx : ret, e = Do_Chk_Enc(mon, pu);
+            if (e != 999 && ((e >> 30) & 1)) {
+                int t = (e >> 14) & 0x3FFF;
+                len += snprintf(out + len, cap - len, "%s + %s " ARROW " %s\n", nm(ret, a), nm(nx, b), nm(t, r)); ret = t;
+            } else if (e != 999) {
+                len += snprintf(out + len, cap - len, "%s powers up %s\n", nm(pu, a), nm(mon, b)); ret = mon;
+            } else {
+                ret = k0 == 0 ? nx : nx;   /* the game keeps the later card either way */
+                len += snprintf(out + len, cap - len, "%s does not power up %s, %s stays\n", nm(pu, a), nm(mon, b), nm(ret, r));
+            }
+        } else {
+            len += snprintf(out + len, cap - len, "%s " ARROW " replaced by %s\n", nm(ret, a), nm(nx, b)); ret = nx;
+        }
+        if (len >= cap - 1) break;
+    }
+    if (len < cap - 1 && ret != 999) snprintf(out + len, cap - len, "Result: %s", nm(ret, r));
+}
+
+static void preview_tick(void)
+{
+    const uint8_t *d = (const uint8_t *)(uintptr_t)DUEL_BASE;
+    static char shown[1600];
+    char text[1600] = "";
+    int owner = d[0xD54], step = d[0xD57], human, c[8], n = 0;
+    if (SzGame_GetMode(0) == 1 && owner < 2 && d[owner * 0x350 + 0x33C] >= 100) {
+        const uint8_t *me = d + owner * 0x350;
+        int cur = SzDuel_GetMapUnitID(me[0x33D], me[0x33E]);
+        human = owner;
+        if (step >= 0x43 && step <= 0x46) {   /* choosing hand cards */
+            const uint16_t *h = (const uint16_t *)(me + 0x324);
+            int tag, i, picked = 0;
+            c[n++] = (cur >= 0 && (cur >> 8) == human && (cur & 0xFF) != 0) ? SzDuel_GetUnitCardNo(human, cur & 0xFF) : 999;
+            for (tag = 1; tag <= 5; tag++)
+                for (i = 0; i < 5; i++)
+                    if ((h[i] >> 12) == tag && (h[i] & 0xFFF) < 0x400) { c[n++] = h[i] & 0xFFF; picked++; }
+            if (picked < 1 || (picked == 1 && c[0] == 999)) n = 0;
+        } else if (step == 0x1D && pick_side == human && cur >= 0) {   /* moving a board card */
+            int ts = cur >> 8, tu = cur & 0xFF;
+            if (!(ts == pick_side && tu == pick_unit) && tu != 0) {
+                int mover = SzDuel_GetUnitCardNo(pick_side, pick_unit), target = SzDuel_GetUnitCardNo(ts, tu);
+                if (ts == human) { c[0] = target; c[1] = mover; n = 2; }
+                else if (card_kind(target) == 2) { c[0] = mover; c[1] = target; n = 2; }
+            }
+        }
+        if (n >= 2) chain_text(c, n, text, sizeof text);
+    }
+    if (!text[0] && getenv("DOTR_OVERLAY_TEST")) snprintf(text, sizeof text, "%s", getenv("DOTR_OVERLAY_TEST"));   /* to look at the strip */
+    if (strcmp(text, shown)) { strcpy(shown, text); gfx_set_overlay(text); }
 }

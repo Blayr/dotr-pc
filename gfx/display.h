@@ -11,6 +11,7 @@ void display_present(const hw_u32 *rgba, int w, int h);
  * (an ID3D11Texture2D, R8G8B8A8 family) of which the top-left w x h is the TV picture. */
 void display_use_device(void *d3d11_device);
 void display_present_texture(void *texture, int w, int h);
+void display_set_overlay(const char *utf8);   /* a text strip over the picture's top ("" none) */
 void display_pump(void);
 int  display_focused(void);
 int  display_quit(void);

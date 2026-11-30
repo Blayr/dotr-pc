@@ -8,7 +8,9 @@
 #include <windows.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <dxgi.h>
 #include "display.h"
 
@@ -26,6 +28,8 @@ static int max_tries;   /* window=maximized: asked again until the window manage
 static RECT saved_rect;
 static LONG saved_style;
 
+static void ov_release(void);
+
 static void release_chain(void)
 {
     if (rtv) ID3D11RenderTargetView_Release(rtv);
@@ -34,9 +38,164 @@ static void release_chain(void)
     if (dev) ID3D11Device_Release(dev);
     rtv = NULL; ctx = NULL; swap = NULL; dev = NULL;
     bw = bh = 0;
+    ov_release();
 }
 
 void display_use_device(void *d) { ext_dev = (ID3D11Device *)d; }
+
+/* ---- a text strip over the top of the picture (display_set_overlay: the experiments' fusion preview) -------------
+ * The text is drawn with GDI (Windows' fonts, antialiased, word-wrapped) into a bitmap the size of the back buffer,
+ * white on a 60% black band across the picture's top, and blended over the picture with a fullscreen triangle
+ * (premultiplied alpha). Its two small shaders are compiled at start-up by d3dcompiler_47 (Windows has it, so does
+ * Wine); without it there is no strip. Only for the GPU renderers' picture (display_present_texture). */
+static char ov_text[2048];
+static int ov_dirty, ov_ok = -1, ov_tw, ov_th;
+static ID3D11VertexShader *ov_vs;
+static ID3D11PixelShader *ov_ps;
+static ID3D11BlendState *ov_bs;
+static ID3D11SamplerState *ov_ss;
+static ID3D11Texture2D *ov_tex;
+static ID3D11ShaderResourceView *ov_srv;
+
+void display_set_overlay(const char *utf8)
+{
+    if (!utf8) utf8 = "";
+    if (strcmp(utf8, ov_text)) { snprintf(ov_text, sizeof ov_text, "%s", utf8); ov_dirty = 1; }
+}
+
+static void ov_release(void)
+{
+    if (ov_srv) ID3D11ShaderResourceView_Release(ov_srv);
+    if (ov_tex) ID3D11Texture2D_Release(ov_tex);
+    ov_srv = NULL; ov_tex = NULL; ov_tw = ov_th = 0;
+}
+
+static int ov_init(void)
+{
+    static const char vs_src[] =
+        "struct V { float4 p : SV_Position; float2 t : TEXCOORD; };\n"
+        "V main(uint id : SV_VertexID) { V o; float2 t = float2((id << 1) & 2, id & 2); o.t = t;\n"
+        "  o.p = float4(t * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n";
+    static const char ps_src[] =
+        "Texture2D t0 : register(t0); SamplerState s0 : register(s0);\n"
+        "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD) : SV_Target { return t0.Sample(s0, uv); }\n";
+    typedef HRESULT (WINAPI *compile_fn)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *, LPCSTR,
+                                        LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
+    HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
+    compile_fn compile = m ? (compile_fn)(void *)GetProcAddress(m, "D3DCompile") : NULL;
+    ID3DBlob *vb = NULL, *pb = NULL;
+    D3D11_BLEND_DESC bd;
+    D3D11_SAMPLER_DESC sd;
+    int ok = 0;
+    if (!compile || !dev) return 0;
+    if (SUCCEEDED(compile(vs_src, sizeof vs_src - 1, "ov_vs", NULL, NULL, "main", "vs_4_0", 0, 0, &vb, NULL)) &&
+        SUCCEEDED(compile(ps_src, sizeof ps_src - 1, "ov_ps", NULL, NULL, "main", "ps_4_0", 0, 0, &pb, NULL)) &&
+        SUCCEEDED(ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(vb), ID3D10Blob_GetBufferSize(vb), NULL, &ov_vs)) &&
+        SUCCEEDED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(pb), ID3D10Blob_GetBufferSize(pb), NULL, &ov_ps))) {
+        memset(&bd, 0, sizeof bd);
+        bd.RenderTarget[0].BlendEnable = TRUE;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE; bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE; bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        memset(&sd, 0, sizeof sd);
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        ok = SUCCEEDED(ID3D11Device_CreateBlendState(dev, &bd, &ov_bs)) && SUCCEEDED(ID3D11Device_CreateSamplerState(dev, &sd, &ov_ss));
+    }
+    if (vb) ID3D10Blob_Release(vb);
+    if (pb) ID3D10Blob_Release(pb);
+    return ok;
+}
+
+/* the strip's bitmap for the back buffer (bw x bh) with the picture (w x h) at (px, py) */
+static int ov_build(int w, int h)
+{
+    BITMAPINFO bi;
+    HDC dc;
+    HBITMAP bmp, old;
+    HFONT font, oldf;
+    void *bits = NULL;
+    RECT r;
+    wchar_t wt[2048];
+    unsigned char *img;
+    int band, x, y, pad = 5, fh = h / 28 > 11 ? h / 28 : 11;
+    D3D11_TEXTURE2D_DESC td;
+    if (ov_tw != bw || ov_th != bh) {
+        ov_release();
+        memset(&td, 0, sizeof td);
+        td.Width = (UINT)bw; td.Height = (UINT)bh; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &td, NULL, &ov_tex)) ||
+            FAILED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)ov_tex, NULL, &ov_srv))) { ov_release(); return 0; }
+        ov_tw = bw; ov_th = bh;
+    }
+    img = (unsigned char *)calloc((size_t)bw * bh, 4);
+    if (!img) return 0;
+    MultiByteToWideChar(CP_UTF8, 0, ov_text, -1, wt, 2048);
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    dc = CreateCompatibleDC(NULL);
+    bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!dc || !bmp || !bits) { if (bmp) DeleteObject(bmp); if (dc) DeleteDC(dc); free(img); return 0; }
+    old = (HBITMAP)SelectObject(dc, bmp);
+    font = CreateFontW(-fh, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Tahoma");
+    oldf = (HFONT)SelectObject(dc, font);
+    SetTextColor(dc, RGB(255, 255, 255));
+    SetBkMode(dc, TRANSPARENT);
+    r.left = pad; r.top = pad; r.right = w - pad; r.bottom = h;
+    DrawTextW(dc, wt, -1, &r, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
+    band = r.bottom + pad;
+    r.left = pad; r.right = w - pad;
+    DrawTextW(dc, wt, -1, &r, DT_CENTER | DT_WORDBREAK);
+    GdiFlush();
+    for (y = 0; y < band && y < h; y++)
+        for (x = 0; x < w; x++) {
+            const unsigned char *s = (const unsigned char *)bits + ((size_t)y * w + x) * 4;
+            unsigned cov = s[0] > s[1] ? (s[0] > s[2] ? s[0] : s[2]) : (s[1] > s[2] ? s[1] : s[2]);
+            unsigned char *d = img + ((size_t)(y + py) * bw + (x + px)) * 4;
+            if (y + py >= bh || x + px >= bw) continue;
+            d[0] = d[1] = d[2] = (unsigned char)cov;                    /* premultiplied white */
+            d[3] = (unsigned char)(150 + cov * (255 - 150) / 255);      /* over a 60% black band */
+        }
+    SelectObject(dc, oldf); DeleteObject(font);
+    SelectObject(dc, old); DeleteObject(bmp); DeleteDC(dc);
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)ov_tex, 0, NULL, img, (UINT)bw * 4, 0);
+    free(img);
+    return 1;
+}
+
+static void ov_draw(int w, int h)
+{
+    D3D11_VIEWPORT vp;
+    ID3D11ShaderResourceView *none = NULL;
+    float bf[4] = { 0, 0, 0, 0 };
+    if (!ov_text[0]) return;
+    if (ov_ok < 0) ov_ok = ov_init();
+    if (!ov_ok) return;
+    if ((ov_dirty || ov_tw != bw || ov_th != bh) && !ov_build(w, h)) return;
+    ov_dirty = 0;
+    vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (float)bw; vp.Height = (float)bh; vp.MinDepth = 0; vp.MaxDepth = 1;
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
+    ID3D11DeviceContext_OMSetBlendState(ctx, ov_bs, bf, 0xFFFFFFFFu);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
+    ID3D11DeviceContext_RSSetState(ctx, NULL);
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(ctx, ov_vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(ctx, ov_ps, NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &ov_srv);
+    ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &ov_ss);
+    ID3D11DeviceContext_Draw(ctx, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &none);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+}
 
 static int create_chain(void)
 {
@@ -257,6 +416,7 @@ void display_present_texture(void *texture, int w, int h)
     ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)back, 0, (UINT)px, (UINT)py, 0,
                                               (ID3D11Resource *)texture, 0, &box);
     ID3D11Texture2D_Release(back);
+    ov_draw(w, h);
     hr = IDXGISwapChain_Present(swap, 0, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) release_chain();
 }
