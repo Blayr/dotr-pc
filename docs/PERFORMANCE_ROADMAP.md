@@ -53,12 +53,14 @@ Battle animations, per picture (Mystical Elf's attack, replayed capture):
   target back to GS memory for the exact path. Plain D3D11 (no ROV), so it runs on low-end GPUs too. Petit Moth:
   51 -> 28 ms a frame, Jirai Gumo 47 -> 26.
 
-## Battle animation survey (Steam Deck, `--fast`, entries 0-388 of 900 so far)
+## Battle animation survey (Steam Deck, `--fast`, all 681 monster animations, 30 November 2026)
 
-Median frame cost 22 ms (budget 33). Over budget: Petit Moth (51 ms; ~800 primitives a picture with blend modes the
-fast renderer cannot do, random-looking ALPHA values the game itself sends: each one sends the frame buffer back to
-GS memory and reloads it), Jirai Gumo (47), Rhaimundos of the Red Sword (55; GPU-bound, ~140 million blended pixels a
-picture: about 58 ms even on a real PS2's GS), Larvae Moth (39, lines), Fiend's Hand (33, VU1-bound).
+Median frame cost 22 ms (budget 33); every animation finishes. Still over budget after the fixes above: Rhaimundos of
+the Red Sword (46 ms; GPU-bound, ~140 million blended sprite pixels a picture, ~58 ms even on a real PS2's GS),
+Larvae Moth and Hunter Spider (~38 ms; hundreds of thousands of line pixels walked on the CPU, plus ~5 M VU1 pairs),
+Fiend's Hand (33 ms, VU1-bound). One-off spikes of ~290 ms in Gaia The Fierce Knight's (same frame every run: game
+work, not drawing). Card list entry 389 stops the sweep (the game thread stops in module b389; also before these
+changes): not investigated yet.
 
 ## To do, in order of value for low-end PCs
 
@@ -74,6 +76,8 @@ picture: about 58 ms even on a real PS2's GS), Larvae Moth (39, lines), Fiend's 
 4. Hitches: worst frames of 40-60 ms in battles (model loads, first-use pipeline creation).
 5. Programmable blend (F_PROG) copies the target under each such primitive (one draw each). Fine for a few hundred a
    picture; a scene with thousands would want batching of non-overlapping primitives.
+6. Line-heavy effects: a compact vertex for points (76 -> ~32 bytes), writing vertices straight into the mapped
+   buffer, a cheaper line walk (draw_line, floor()).
 
 ## How to measure
 
