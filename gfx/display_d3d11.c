@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi.h>
@@ -110,6 +111,54 @@ static int ov_init(void)
     return ok;
 }
 
+/* a badge at (cx, cy) in picture pixels: a filled disc with a white rim and a white symbol, anti-aliased by
+ * distance: kind 'F' a violet disc with a swirl (fusion), 'P' a green disc with a plus (a power-up that applies) */
+static float seg_dist(float x, float y, float ax, float ay, float bx, float by)
+{
+    float vx = bx - ax, vy = by - ay, wx = x - ax, wy = y - ay, t = (vx * wx + vy * wy) / (vx * vx + vy * vy + 1e-6f);
+    float dx, dy;
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+    dx = wx - t * vx; dy = wy - t * vy;
+    return (float)sqrt(dx * dx + dy * dy);
+}
+
+static void ov_badge(unsigned char *img, int w, int h, int cx, int cy, char kind)
+{
+    const float R = 11.0f;
+    float sx[64], sy[64];
+    int ns = 0, x, y, i;
+    unsigned char fr = kind == 'F' ? 120 : 30, fg = kind == 'F' ? 70 : 140, fb = kind == 'F' ? 170 : 60;
+    if (kind == 'F') {   /* a spiral of two turns from the centre out */
+        for (i = 0; i < 64; i++) {
+            float t = (float)i / 63.0f * 12.566f, r = 1.0f + t * 0.6f;
+            sx[ns] = cx + r * (float)cos(t); sy[ns] = cy + r * (float)sin(t); ns++;
+        }
+    }
+    for (y = cy - 13; y <= cy + 13; y++)
+        for (x = cx - 13; x <= cx + 13; x++) {
+            float dx = x + 0.5f - cx, dy = y + 0.5f - cy, d = (float)sqrt(dx * dx + dy * dy), a, sym = 0;
+            unsigned char *p;
+            float r, g, b;
+            if (x < 0 || y < 0 || x >= w || y >= h || d > R + 1) continue;
+            a = d < R ? 1.0f : R + 1 - d;                          /* the disc's edge */
+            r = fr; g = fg; b = fb;
+            if (d > R - 2) { r = g = b = 255; }                    /* the rim */
+            if (kind == 'F') {
+                float m = 9e9f;
+                for (i = 1; i < ns; i++) { float q = seg_dist(x + 0.5f, y + 0.5f, sx[i - 1], sy[i - 1], sx[i], sy[i]); if (q < m) m = q; }
+                sym = 1.6f - m;
+            } else {
+                float ax = (float)fabs(dx), ay = (float)fabs(dy);
+                if (ax < 6.5f && ay < 1.8f) sym = 1; else if (ay < 6.5f && ax < 1.8f) sym = 1;
+            }
+            if (sym > 1) sym = 1;
+            if (sym > 0) { r = r + (255 - r) * sym; g = g + (255 - g) * sym; b = b + (255 - b) * sym; }
+            p = img + ((size_t)y * w + x) * 4;   /* (over the strip's pixels, premultiplied) */
+            p[0] = (unsigned char)(r * a + p[0] * (1 - a)); p[1] = (unsigned char)(g * a + p[1] * (1 - a));
+            p[2] = (unsigned char)(b * a + p[2] * (1 - a)); p[3] = (unsigned char)(255 * a + p[3] * (1 - a));
+        }
+}
+
 /* the strip's bitmap for the back buffer (bw x bh) with the picture (w x h) at (px, py) */
 static int ov_build(int w, int h)
 {
@@ -121,6 +170,7 @@ static int ov_build(int w, int h)
     RECT r;
     wchar_t wt[2048];
     unsigned char *img;
+    int badge[8][3], nbadge = 0, k;
     int band, x, y, pad = 5, fh = h / 28 > 11 ? h / 28 : 11;
     D3D11_TEXTURE2D_DESC td;
     if (ov_tw != bw || ov_th != bh) {
@@ -135,7 +185,25 @@ static int ov_build(int w, int h)
     }
     img = (unsigned char *)calloc((size_t)bw * bh, 4);
     if (!img) return 0;
-    MultiByteToWideChar(CP_UTF8, 0, ov_text, -1, wt, 2048);
+    {   /* "\x01B x y K" lines are badges, the rest the strip's text */
+        char text[2048], *o = text;
+        const char *l = ov_text;
+        nbadge = 0;
+        while (*l) {
+            const char *e = strchr(l, '\n');
+            size_t n = e ? (size_t)(e - l) : strlen(l);
+            int bx, by; char k;
+            if (l[0] == 1 && sscanf(l + 1, "B %d %d %c", &bx, &by, &k) == 3 && nbadge < 8) {
+                badge[nbadge][0] = bx; badge[nbadge][1] = by; badge[nbadge][2] = k; nbadge++;
+            } else {
+                if (o != text) *o++ = '\n';
+                memcpy(o, l, n); o += n;
+            }
+            l += n + (e ? 1 : 0);
+        }
+        *o = 0;
+        MultiByteToWideChar(CP_UTF8, 0, text, -1, wt, 2048);
+    }
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
@@ -150,7 +218,7 @@ static int ov_build(int w, int h)
     SetBkMode(dc, TRANSPARENT);
     r.left = pad; r.top = pad; r.right = w - pad; r.bottom = h;
     DrawTextW(dc, wt, -1, &r, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
-    band = r.bottom + pad;
+    band = wt[0] ? r.bottom + pad : 0;
     r.left = pad; r.right = w - pad;
     DrawTextW(dc, wt, -1, &r, DT_CENTER | DT_WORDBREAK);
     GdiFlush();
@@ -165,6 +233,17 @@ static int ov_build(int w, int h)
         }
     SelectObject(dc, oldf); DeleteObject(font);
     SelectObject(dc, old); DeleteObject(bmp); DeleteDC(dc);
+    for (k = 0; k < nbadge; k++) {   /* badges, in picture pixels, drawn into the back buffer's copy */
+        unsigned char *sub = img + ((size_t)py * bw + px) * 4;
+        int yy, xx;
+        unsigned char *tmp = (unsigned char *)calloc((size_t)w * h, 4);
+        if (!tmp) break;
+        for (yy = 0; yy < h; yy++) memcpy(tmp + (size_t)yy * w * 4, sub + (size_t)yy * bw * 4, (size_t)w * 4);
+        ov_badge(tmp, w, h, badge[k][0], badge[k][1], (char)badge[k][2]);
+        for (yy = 0; yy < h; yy++) memcpy(sub + (size_t)yy * bw * 4, tmp + (size_t)yy * w * 4, (size_t)w * 4);
+        free(tmp);
+        (void)xx;
+    }
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)ov_tex, 0, NULL, img, (UINT)bw * 4, 0);
     free(img);
     return 1;

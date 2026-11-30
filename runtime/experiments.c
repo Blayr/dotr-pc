@@ -340,6 +340,43 @@ static void chain_text(const int *c, int n, char *out, int cap)
     if (len < cap - 1 && ret != 999) snprintf(out + len, cap - len, "Result: %s", nm(ret, r));
 }
 
+/* what adding card nx to a chain whose result is ret does: 'F' a fusion, 'P' a power-up that applies, 0 nothing */
+static char pair_kind(int ret, int nx)
+{
+    int k0 = card_kind(ret), k1 = card_kind(nx);
+    if (ret == 999 || nx == 999) return 0;
+    if (k0 == 0 && k1 == 0) return Fusion(ret, nx) != 999 ? 'F' : 0;
+    if (k0 == 0 && k1 == 2) return Do_Chk_Enc(ret, nx) != 999 ? 'P' : 0;
+    if (k0 == 2 && k1 == 0) return Do_Chk_Enc(nx, ret) != 999 ? 'P' : 0;
+    return 0;
+}
+
+/* the chain c[0..n-1] worked out as Ta_GetComboResult does: its result, whether any fusion or power-up happened,
+ * and the power-ups on the result since its last fusion */
+static int chain_eval(const int *c, int n, int *any, int *pus, int *npu)
+{
+    int ret = c[0], i;
+    *any = 0; *npu = 0;
+    for (i = 1; i < n; i++) {
+        int nx = c[i], k0 = ret != 999 ? card_kind(ret) : -1, k1 = card_kind(nx);
+        if (ret == 999) { ret = nx; continue; }
+        if (k0 == 0 && k1 == 0) {
+            unsigned f = Fusion(ret, nx);
+            if (f != 999) { ret = (int)f; *any = 1; *npu = 0; } else { ret = nx; *npu = 0; }
+        } else if ((k0 == 2 && k1 == 0) || (k0 == 0 && k1 == 2)) {
+            int mon = k0 == 0 ? ret : nx, pu = k0 == 0 ? nx : ret, e = Do_Chk_Enc(mon, pu);
+            if (e != 999 && ((e >> 30) & 1)) { ret = (e >> 14) & 0x3FFF; *any = 1; *npu = 0; }
+            else if (e != 999) { if (ret != mon) *npu = 0; ret = mon; *any = 1; if (*npu < 5) pus[(*npu)++] = pu; }
+            else { ret = nx; *npu = 0; }
+        } else { ret = nx; *npu = 0; }
+    }
+    return ret;
+}
+
+/* the hand cards' places in the hand screen (picture pixels): badge over each card's middle, by the pick tags */
+static const int hand_x[5] = { 70, 198, 320, 447, 571 };
+#define HAND_BADGE_Y 116
+
 static void preview_tick(void)
 {
     const uint8_t *d = (const uint8_t *)(uintptr_t)DUEL_BASE;
@@ -350,14 +387,28 @@ static void preview_tick(void)
         const uint8_t *me = d + owner * 0x350;
         int cur = SzDuel_GetMapUnitID(me[0x33D], me[0x33E]);
         human = owner;
-        if (step >= 0x43 && step <= 0x46) {   /* choosing hand cards */
+        if (step >= 0x43 && step <= 0x46) {   /* choosing hand cards: badges over the cards, the result at the top */
             const uint16_t *h = (const uint16_t *)(me + 0x324);
-            int tag, i, picked = 0;
+            int tag, i, picked = 0, any, pus[5], npu, ret, len = 0;
+            char a[64], b[64];
             c[n++] = (cur >= 0 && (cur >> 8) == human && (cur & 0xFF) != 0) ? SzDuel_GetUnitCardNo(human, cur & 0xFF) : 999;
             for (tag = 1; tag <= 5; tag++)
                 for (i = 0; i < 5; i++)
                     if ((h[i] >> 12) == tag && (h[i] & 0xFFF) < 0x400) { c[n++] = h[i] & 0xFFF; picked++; }
-            if (picked < 1 || (picked == 1 && c[0] == 999)) n = 0;
+            ret = chain_eval(c, n, &any, pus, &npu);
+            if (ret != 999 && (picked >= 1 || c[0] != 999)) {
+                for (i = 0; i < 5; i++) {
+                    int card = h[i] & 0xFFF;
+                    char k = (h[i] >> 12) == 0 && card < 0x400 ? pair_kind(ret, card) : 0;
+                    if (k) len += snprintf(text + len, sizeof text - len, "\x01" "B %d %d %c\n", hand_x[i], HAND_BADGE_Y, k);
+                }
+                if (any) {
+                    len += snprintf(text + len, sizeof text - len, "Result: %s", nm(ret, a));
+                    for (i = 0; i < npu; i++)
+                        len += snprintf(text + len, sizeof text - len, "%s%s", i ? ", " : ", powered up by ", nm(pus[i], b));
+                }
+            }
+            n = 0;   /* (no step list in the hand screen) */
         } else if (step == 0x1D && pick_side == human && cur >= 0) {   /* moving a board card */
             int ts = cur >> 8, tu = cur & 0xFF;
             if (!(ts == pick_side && tu == pick_unit) && tu != 0) {
