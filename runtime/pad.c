@@ -106,7 +106,15 @@ static int xinput(int port, unsigned *b, unsigned char axes[4])
         if (m) xget = (xinput_get_t)GetProcAddress(m, "XInputGetState");
         xtried = 1;
     }
-    if (!xget || xget((DWORD)port, &s) != ERROR_SUCCESS) return 0;
+    if (!xget || port < 0 || port > 3) return 0;
+    {   /* an empty slot is asked again only every 2 s: Proton's XInput may look for new devices on each ask of one
+         * (a 5 s stall once, with player 1 asking all four slots every field) */
+        static DWORD empty_until[4];
+        DWORD now = GetTickCount();
+        if (empty_until[port] && (LONG)(now - empty_until[port]) < 0) return 0;
+        if (xget((DWORD)port, &s) != ERROR_SUCCESS) { empty_until[port] = now + 2000; if (!empty_until[port]) empty_until[port] = 1; return 0; }
+        empty_until[port] = 0;
+    }
     w = s.Gamepad.wButtons;
     if (w & XINPUT_GAMEPAD_DPAD_UP) *b |= B_UP;
     if (w & XINPUT_GAMEPAD_DPAD_DOWN) *b |= B_DOWN;

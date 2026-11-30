@@ -7,6 +7,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <stdlib.h>
+#include <string.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #include "display.h"
@@ -210,9 +211,11 @@ int display_open(int scale)
     if (r.right > 0 && r.bottom > 0) { cw = r.right; ch = r.bottom; }
     if (!create_chain()) { DestroyWindow(wnd); wnd = NULL; return 0; }
     focused = GetForegroundWindow() == wnd;
-    {   /* fullscreen=1 in DotR-PC.ini (DOTR_FULLSCREEN): start in the borderless full screen Alt+Enter gives */
-        const char *fs = getenv("DOTR_FULLSCREEN");
-        if (fs && fs[0] == '1') toggle_full();
+    {   /* DotR-PC.ini window=maximized | fullscreen (DOTR_WINDOW): start maximized, or in the borderless full screen
+         * Alt+Enter gives */
+        const char *ws = getenv("DOTR_WINDOW");
+        if (ws && !strcmp(ws, "fullscreen")) toggle_full();
+        else if (ws && !strcmp(ws, "maximized")) ShowWindow(wnd, SW_MAXIMIZE);
     }
     return 1;
 }
