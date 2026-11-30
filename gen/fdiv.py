@@ -174,6 +174,7 @@ SAT_FUNCS = {
     'func_01E00410_b581',          # Dark Witch: a zero vector normalized, then *= -len      1,142
     'RhGeom_GetVectorScalor',      # x*x + y*y + z*z of such a vector                       up to 120, ~25 animations
     'RhGeom_GetRotVectorMatrix',   # a zero axis normalized, then its products              up to 48
+    'RhGeom_InvertMatrix',         # a matrix holding +-FLT_MAX: the determinant's products  3,900 a second (Hourglass of Life)
     'func_01E00080_b023',          # Skull Servant: sums                                    79
     'RhGeom_NormalizeVector',      # squares of a vector that is already +-FLT_MAX          up to 60
     'ShFx_Vec2Rot',                # the same                                               Candle of Fate 24
