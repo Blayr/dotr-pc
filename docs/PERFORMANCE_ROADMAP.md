@@ -62,12 +62,19 @@ Fiend's Hand (33 ms, VU1-bound). One-off spikes of ~290 ms in Gaia The Fierce Kn
 work, not drawing). Card list entry 389 stops the sweep (the game thread stops in module b389; also before these
 changes): not investigated yet.
 
-## Duel board with many cards (30 November 2026)
+## Duel board, full (30 November 2026)
 
-A late-game board (turn 9, many monsters face up) drops below 30 pictures a second on the Deck: the game keeps 60
-fields a second but 55-58% of fields reuse the last picture (50% is full speed). One frame replayed: ~994 VU1
-programs, 2.8 M instruction pairs (17 ms of VU1, 14 ms of the GIF work they make), 48,000 primitives, 104 texture
-decodes; ~49 ms on one thread. Same cause as battles: the VU1 translation's cost per pair (item 1 below).
+Test case: `--scenario scenarios/full_board.txt` (ten face-up monsters with their 3D models, ten face-down magic/traps;
+capture `captures/board/full_board_models.gcap`). One frame replayed on one thread: ~2,300 VU1 programs, 4.95 M
+instruction pairs, ~50,000 primitives.
+
+- The picture froze for seconds under this load: sceGsSyncPath waited for VIF1 only, so the GS worker fell ever
+  further behind. Now at most one frame is queued ahead of it, and a frame the vblank missed is read out at the sync.
+- Per-primitive set-up only when a state register changes (gs_state_gen), no batch-state compare for the cached state.
+- VU1: register writes as one 128-bit store, broadcasts and permutations from whole-register loads (store-to-load
+  forwarding: a stall on every dependent pair before). 6.0 -> 4.3 ns per pair.
+- Result: ~202 -> ~136 M CPU cycles per frame (one thread); in the game 30 pictures a second on the Deck (was frozen,
+  then 19, 28).
 
 ## To do, in order of value for low-end PCs
 
