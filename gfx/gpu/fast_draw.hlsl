@@ -102,6 +102,45 @@ uint texel(int x, int y)
 }
 
 // sample(): nearest takes the lower texel on a border, bilinear the four around u - 0.5 with 4-bit weights (gs_draw.c)
+// The float product x * y's rounding error, exactly (Dekker's split: no fused multiply-add needed)
+float prod_err(float x, float y, float p)
+{
+    precise float xh = 4097.0f * x; xh = xh - (xh - x);
+    precise float xl = x - xh;
+    precise float yh = 4097.0f * y; yh = yh - (yh - y);
+    precise float yl = y - yh;
+    precise float e = ((xh * yh - p) + xh * yl + xl * yh) + xl * yl;
+    return e;
+}
+
+// a - q * b for q near a / b, exactly enough to compare (the product's part exact, a - p exact by Sterbenz)
+float resid(float a, float q, float b)
+{
+    precise float p = q * b;
+    precise float r = (a - p) - prod_err(q, b, p);
+    return r;
+}
+
+// a / b correctly rounded, as the exact renderer's double division rounded to float gives it (double has more than
+// twice float's bits, so that double rounding is harmless; a quotient of floats is never exactly halfway): the GPU's
+// float division (D3D allows 2.5 ulp) stepped toward the true quotient while the next float leaves a smaller
+// remainder. fp64 division here cost a quarter of a heavy battle effect's GPU time on the Deck (Rhaimundos of the Red
+// Sword: 225 -> ~175 ms a picture).
+float div_rn(float a, float b)
+{
+    if (a == 0.0f || b == 0.0f) return a / b;
+    float sg = ((a < 0.0f) != (b < 0.0f)) ? -1.0f : 1.0f;
+    precise float aa = abs(a), bb = abs(b);
+    precise float q = aa / bb;
+    float r = resid(aa, q, bb);
+    [unroll] for (int k = 0; k < 2; k++) {   // remainder > 0: the quotient is above q
+        float qn = asfloat(r > 0.0f ? asuint(q) + 1u : asuint(q) - 1u);
+        float rn = resid(aa, qn, bb);
+        if (abs(rn) < abs(r)) { q = qn; r = rn; }
+    }
+    return sg * q;
+}
+
 uint sample_tex(float u, float v)
 {
     int w = 1 << tw, h = 1 << th;
@@ -149,7 +188,7 @@ POut ps_main(VOut i)
         if (i.sp1.w != 0.0f) {   // a sprite: u v as sprite_rows steps them (draw.hlsl sprite_pixel), exact on texel edges
             int sy0 = (int)i.sp0.w, sy1 = (int)i.sp1.x;
             precise float st0 = i.sp1.y, st1 = i.sp1.z;
-            precise float ty = (sy1 == sy0) ? st0 : st0 + (float)((double)((st1 - st0) * (float)((y << 4) - sy0)) / (double)(float)(sy1 - sy0));
+            precise float ty = (sy1 == sy0) ? st0 : st0 + div_rn((st1 - st0) * (float)((y << 4) - sy0), (float)(sy1 - sy0));
             precise float tx = i.sp0.y + i.sp0.z * (float)(x - (int)i.sp0.x);
             u = tx / 16.0f; v = ty / 16.0f;
         } else if (flags & F_FST) { u = i.stq.x; v = i.stq.y; }
