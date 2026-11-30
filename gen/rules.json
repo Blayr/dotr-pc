@@ -311,6 +311,18 @@
    "why": "experiments: DOTR_UI_TRACE note (init)",
    "old": "s32 SzDuel_InqHandPhase(s32 player) {\n",
    "new": "s32 SzDuel_InqHandPhase(s32 player) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"init\", -1, 0, 0, 0); }   /* experiments */\n"
+  },
+  {
+   "file": "rules_ta_effects_3.c",
+   "why": "experiments: a hand fusion's result is pending until the UI adds it as a unit (violet body)",
+   "old": "    if (mode >= 0) {\n        InitEffectTemp(obj);\n        TaEffect_LoadModule((void *)(obj), (s16)(0x258), mode);\n",
+   "new": "    if (mode >= 0) {\n        { void rt_fusion_pending(int unit1, int unit2); rt_fusion_pending(input->value1, input->value2); }   /* experiments */\n        InitEffectTemp(obj);\n        TaEffect_LoadModule((void *)(obj), (s16)(0x258), mode);\n"
+  },
+  {
+   "file": "duel_szduel_unit.c",
+   "why": "experiments: a new unit holding a pending fusion result is marked (violet body)",
+   "old": "            return (int)unit;\n",
+   "new": "            { void rt_fusion_added(void *unit); rt_fusion_added(unit); }   /* experiments */\n            return (int)unit;\n"
   }
  ],
  "cut_why": "the PSS movie player (movie_play and everything only it reaches) is lane C movie/movie_play.c",

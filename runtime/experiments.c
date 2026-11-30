@@ -296,6 +296,7 @@ int Do_Chk_Enc(int monster, int powerup);
 void *SzDuel_GetCardConstInfo(int card);
 int SzDuel_GetMapUnitID(int x, int z);
 int SzDuel_GetUnitCardNo(int side, int unit);
+int SzDuel_GetUnit(int side, int unit);
 const char *rt_card_name(int card, char *out, int cap);
 void gfx_set_overlay(const char *utf8);
 #define ARROW "\xE2\x86\x92"
@@ -308,69 +309,115 @@ static int card_kind(int card)
 
 static const char *nm(int card, char *buf) { return rt_card_name(card, buf, 64); }
 
-/* the chain of cards c[0..n-1] (c[0] may be 999: no card on the field) as text, a line per step */
-static void chain_text(const int *c, int n, char *out, int cap)
-{
-    char a[64], b[64], r[64];
-    int ret = c[0], i, len = 0;
-    out[0] = 0;
-    for (i = 1; i < n; i++) {
-        int nx = c[i], k0 = ret != 999 ? card_kind(ret) : -1, k1 = card_kind(nx);
-        if (ret == 999) { ret = nx; continue; }
-        if (k0 == 0 && k1 == 0) {
-            unsigned f = Fusion(ret, nx);
-            if (f != 999) len += snprintf(out + len, cap - len, "%s + %s " ARROW " %s\n", nm(ret, a), nm(nx, b), nm((int)f, r)), ret = (int)f;
-            else len += snprintf(out + len, cap - len, "%s + %s " ARROW " no fusion, %s stays\n", nm(ret, a), nm(nx, b), nm(nx, r)), ret = nx;
-        } else if ((k0 == 2 && k1 == 0) || (k0 == 0 && k1 == 2)) {
-            int mon = k0 == 0 ? ret : nx, pu = k0 == 0 ? nx : ret, e = Do_Chk_Enc(mon, pu);
-            if (e != 999 && ((e >> 30) & 1)) {
-                int t = (e >> 14) & 0x3FFF;
-                len += snprintf(out + len, cap - len, "%s + %s " ARROW " %s\n", nm(ret, a), nm(nx, b), nm(t, r)); ret = t;
-            } else if (e != 999) {
-                len += snprintf(out + len, cap - len, "%s powers up %s\n", nm(pu, a), nm(mon, b)); ret = mon;
-            } else {
-                ret = k0 == 0 ? nx : nx;   /* the game keeps the later card either way */
-                len += snprintf(out + len, cap - len, "%s does not power up %s, %s stays\n", nm(pu, a), nm(mon, b), nm(ret, r));
-            }
-        } else {
-            len += snprintf(out + len, cap - len, "%s " ARROW " replaced by %s\n", nm(ret, a), nm(nx, b)); ret = nx;
-        }
-        if (len >= cap - 1) break;
-    }
-    if (len < cap - 1 && ret != 999) snprintf(out + len, cap - len, "Result: %s", nm(ret, r));
-}
+/* ---- power-ups, worked out without side effects --------------------------------------------------------------
+ * Do_Chk_Enc can call the game's random generator (a power-up that turns a monster into a random card), so the
+ * preview, asked every field, never calls it: the same tables read directly. EnchMatch (equipMatchTable, 0x29D580):
+ * 7 bytes of bits per monster, one per power-up card from 0x2F0; the power-up's kind (D_0029D1F0) and value
+ * (AnmPat_Bakura_used_for_EnchantScore, 0x29CF32): kind 0 with a value adds it to ATK and DEF (Enchant), kind 4
+ * turns the monster into another card. */
+#define ENC_MATCH ((const volatile uint8_t *)(uintptr_t)0x0029D580u)
+#define ENC_KIND  ((const volatile uint8_t *)(uintptr_t)0x0029D1F0u)
+#define ENC_VAL   ((const volatile uint16_t *)(uintptr_t)0x0029CF32u)
+#define ENC_RANDOM (-2)
 
-/* what adding card nx to a chain whose result is ret does: 'F' a fusion, 'P' a power-up that applies, 0 nothing */
-static char pair_kind(int ret, int nx)
+/* -1: does not apply; 0: applies (*bonus to ATK and DEF); a card: the monster becomes it; ENC_RANDOM: a random card */
+static int enc_result(int mon, int pu, int *bonus)
 {
-    int k0 = card_kind(ret), k1 = card_kind(nx);
-    if (ret == 999 || nx == 999) return 0;
-    if (k0 == 0 && k1 == 0) return Fusion(ret, nx) != 999 ? 'F' : 0;
-    if (k0 == 0 && k1 == 2) return Do_Chk_Enc(ret, nx) != 999 ? 'P' : 0;
-    if (k0 == 2 && k1 == 0) return Do_Chk_Enc(nx, ret) != 999 ? 'P' : 0;
+    int bit = pu - 0x2F0, val, kind;
+    *bonus = 0;
+    if (mon < 0 || mon >= 0x356 || bit < 0 || bit >= 56 || !((ENC_MATCH[mon * 7 + (bit >> 3)] >> (bit % 8)) & 1)) return -1;
+    kind = ENC_KIND[pu]; val = ENC_VAL[pu];
+    if (kind == 4) {
+        if (val == 6) return 0x111;
+        if (val == 7) return 0x1AB;
+        if (val == 8 && mon == 0x156) return 0x1E8;
+        if (val == 8 && mon == 7) return 0x1F5;
+        if (val == 9 && (mon == 0x10 || mon == 0x11 || mon == 0xA7 || mon == 0x14C || mon == 0x17B)) return ENC_RANDOM;
+        return 0;
+    }
+    if (kind == 0 && val > 0) *bonus = val;
     return 0;
 }
 
-/* the chain c[0..n-1] worked out as Ta_GetComboResult does: its result, whether any fusion or power-up happened,
- * and the power-ups on the result since its last fusion */
-static int chain_eval(const int *c, int n, int *any, int *pus, int *npu)
+static void card_stats(int card, int *atk, int *def)
 {
-    int ret = c[0], i;
-    *any = 0; *npu = 0;
+    const uint8_t *c = card >= 0 && card < 0x400 ? (const uint8_t *)SzDuel_GetCardConstInfo(card) : NULL;
+    *atk = c ? (*(const uint16_t *)(c + 8) & 0x1FFF) : 0;
+    *def = c ? (*(const uint16_t *)(c + 10) & 0x1FFF) : 0;
+}
+
+typedef struct chainres { int card, any, powered, bonus_atk, bonus_def, random; } chainres;
+
+/* what adding card nx to a result ret does: 'F' fusion, 'P' a power-up that applies, 0 nothing */
+static char pair_kind(int ret, int nx)
+{
+    int k0, k1, b;
+    if (ret == 999 || nx == 999) return 0;
+    k0 = card_kind(ret); k1 = card_kind(nx);
+    if (k0 == 0 && k1 == 0) return Fusion(ret, nx) != 999 ? 'F' : 0;
+    if (k0 == 0 && k1 == 2) return enc_result(ret, nx, &b) != -1 ? 'P' : 0;
+    if (k0 == 2 && k1 == 0) return enc_result(nx, ret, &b) != -1 ? 'P' : 0;
+    return 0;
+}
+
+/* the chain c[0..n-1] as Ta_GetComboResult works it out (c[0] 999: nothing on the field, else bonus0 is the field
+ * unit's bonus), with a line per step in steps (when not NULL) */
+static void chain_eval(const int *c, int n, int bonus0_atk, int bonus0_def, chainres *r, char *steps, int cap)
+{
+    char a[64], b[64], x[64];
+    int i, len = 0;
+    memset(r, 0, sizeof *r);
+    r->card = c[0]; r->bonus_atk = bonus0_atk; r->bonus_def = bonus0_def;
+    if (steps) steps[0] = 0;
     for (i = 1; i < n; i++) {
-        int nx = c[i], k0 = ret != 999 ? card_kind(ret) : -1, k1 = card_kind(nx);
-        if (ret == 999) { ret = nx; continue; }
+        int nx = c[i], ret = r->card, k0, k1, bonus;
+        if (ret == 999) { r->card = nx; r->bonus_atk = r->bonus_def = 0; continue; }
+        k0 = card_kind(ret); k1 = card_kind(nx);
         if (k0 == 0 && k1 == 0) {
             unsigned f = Fusion(ret, nx);
-            if (f != 999) { ret = (int)f; *any = 1; *npu = 0; } else { ret = nx; *npu = 0; }
+            if (steps && len < cap)
+                len += f != 999 ? snprintf(steps + len, cap - len, "%s + %s " ARROW " %s\n", nm(ret, a), nm(nx, b), nm((int)f, x))
+                                : snprintf(steps + len, cap - len, "%s + %s " ARROW " no fusion, %s stays\n", nm(ret, a), nm(nx, b), nm(nx, x));
+            if (f != 999) { r->card = (int)f; r->any = 1; } else r->card = nx;
+            r->bonus_atk = r->bonus_def = 0; r->powered = 0;
         } else if ((k0 == 2 && k1 == 0) || (k0 == 0 && k1 == 2)) {
-            int mon = k0 == 0 ? ret : nx, pu = k0 == 0 ? nx : ret, e = Do_Chk_Enc(mon, pu);
-            if (e != 999 && ((e >> 30) & 1)) { ret = (e >> 14) & 0x3FFF; *any = 1; *npu = 0; }
-            else if (e != 999) { if (ret != mon) *npu = 0; ret = mon; *any = 1; if (*npu < 5) pus[(*npu)++] = pu; }
-            else { ret = nx; *npu = 0; }
-        } else { ret = nx; *npu = 0; }
+            int mon = k0 == 0 ? ret : nx, pu = k0 == 0 ? nx : ret, e = enc_result(mon, pu, &bonus);
+            int keep = mon == ret;   /* the monster was already the result: it keeps its bonus */
+            if (e == -1) {
+                if (steps && len < cap) len += snprintf(steps + len, cap - len, "%s does not power up %s\n", nm(pu, a), nm(mon, b));
+                r->card = nx; r->bonus_atk = r->bonus_def = 0; r->powered = 0;
+            } else if (e == 0) {
+                if (steps && len < cap) len += snprintf(steps + len, cap - len, "%s powers up %s\n", nm(pu, a), nm(mon, b));
+                if (!keep) r->bonus_atk = r->bonus_def = 0;
+                r->card = mon; r->any = 1; r->powered = 1; r->bonus_atk += bonus; r->bonus_def += bonus;
+            } else {
+                if (steps && len < cap)
+                    len += snprintf(steps + len, cap - len, "%s + %s " ARROW " %s\n", nm(ret, a), nm(nx, b), e == ENC_RANDOM ? "a random card" : nm(e, x));
+                r->card = e == ENC_RANDOM ? mon : e; r->random = e == ENC_RANDOM; r->any = 1;
+                r->bonus_atk = r->bonus_def = 0; r->powered = 0;
+            }
+        } else {
+            if (steps && len < cap) len += snprintf(steps + len, cap - len, "%s " ARROW " replaced by %s\n", nm(ret, a), nm(nx, b));
+            r->card = nx; r->bonus_atk = r->bonus_def = 0; r->powered = 0;
+        }
     }
-    return ret;
+}
+
+/* "Result: <name>   ATK a / DEF d (powered up)" */
+static int result_text(const chainres *r, char *out, int cap)
+{
+    char a[64];
+    int atk, def;
+    if (cap <= 1) return 0;
+    if (r->random) return snprintf(out, cap, "Result: a random card");
+    if (card_kind(r->card) != 0) return snprintf(out, cap, "Result: %s", nm(r->card, a));
+    card_stats(r->card, &atk, &def);
+    atk += r->bonus_atk; def += r->bonus_def;
+    if (atk < 0) atk = 0;
+    if (def < 0) def = 0;
+    if (atk > 9999) atk = 9999;
+    if (def > 9999) def = 9999;
+    return snprintf(out, cap, "Result: %s   ATK %d / DEF %d%s", nm(r->card, a), atk, def, r->powered ? " (powered up)" : "");
 }
 
 /* the hand cards' places in the hand screen (picture pixels): badge over each card's middle, by the pick tags */
@@ -389,24 +436,24 @@ static void preview_tick(void)
         human = owner;
         if (step >= 0x43 && step <= 0x46) {   /* choosing hand cards: badges over the cards, the result at the top */
             const uint16_t *h = (const uint16_t *)(me + 0x324);
-            int tag, i, picked = 0, any, pus[5], npu, ret, len = 0;
-            char a[64], b[64];
-            c[n++] = (cur >= 0 && (cur >> 8) == human && (cur & 0xFF) != 0) ? SzDuel_GetUnitCardNo(human, cur & 0xFF) : 999;
+            int tag, i, picked = 0, len = 0, b_atk = 0, b_def = 0;
+            chainres r;
+            if (cur >= 0 && (cur >> 8) == human && (cur & 0xFF) != 0) {
+                const uint8_t *u = (const uint8_t *)(uintptr_t)(uint32_t)SzDuel_GetUnit(human, cur & 0xFF);
+                c[n++] = SzDuel_GetUnitCardNo(human, cur & 0xFF);
+                if (u) { b_atk = *(const int16_t *)(u + 0x38); b_def = *(const int16_t *)(u + 0x3A); }
+            } else c[n++] = 999;
             for (tag = 1; tag <= 5; tag++)
                 for (i = 0; i < 5; i++)
                     if ((h[i] >> 12) == tag && (h[i] & 0xFFF) < 0x400) { c[n++] = h[i] & 0xFFF; picked++; }
-            ret = chain_eval(c, n, &any, pus, &npu);
-            if (ret != 999 && (picked >= 1 || c[0] != 999)) {
+            chain_eval(c, n, b_atk, b_def, &r, NULL, 0);
+            if (r.card != 999 && (picked >= 1 || c[0] != 999)) {
                 for (i = 0; i < 5; i++) {
                     int card = h[i] & 0xFFF;
-                    char k = (h[i] >> 12) == 0 && card < 0x400 ? pair_kind(ret, card) : 0;
+                    char k = (h[i] >> 12) == 0 && card < 0x400 ? pair_kind(r.card, card) : 0;
                     if (k) len += snprintf(text + len, sizeof text - len, "\x01" "B %d %d %c\n", hand_x[i], HAND_BADGE_Y, k);
                 }
-                if (any) {
-                    len += snprintf(text + len, sizeof text - len, "Result: %s", nm(ret, a));
-                    for (i = 0; i < npu; i++)
-                        len += snprintf(text + len, sizeof text - len, "%s%s", i ? ", " : ", powered up by ", nm(pus[i], b));
-                }
+                if (r.any) len += result_text(&r, text + len, (int)sizeof text - len);
             }
             n = 0;   /* (no step list in the hand screen) */
         } else if (step == 0x1D && pick_side == human && cur >= 0) {   /* moving a board card */
@@ -417,8 +464,38 @@ static void preview_tick(void)
                 else if (card_kind(target) == 2) { c[0] = mover; c[1] = target; n = 2; }
             }
         }
-        if (n >= 2) chain_text(c, n, text, sizeof text);
+        if (n >= 2) {
+            chainres r;
+            int len;
+            chain_eval(c, n, 0, 0, &r, text, (int)sizeof text);
+            len = (int)strlen(text);
+            result_text(&r, text + len, (int)sizeof text - len);
+        }
     }
     if (!text[0] && getenv("DOTR_OVERLAY_TEST")) snprintf(text, sizeof text, "%s", getenv("DOTR_OVERLAY_TEST"));   /* to look at the strip */
     if (strcmp(text, shown)) { strcpy(shown, text); gfx_set_overlay(text); }
+}
+
+/* ---- a hand fusion's result: pending until the UI adds it (it removes the two units, then adds the result with
+ * SzDuel_AddUnit, outside Ta_Eff_100). rt_fusion_pending at the effect's start, while both units are on the board;
+ * rt_fusion_added from SzDuel_AddUnit2 for each new unit: one holding the pending card within 20 s is marked. */
+unsigned int rt_vblanks(void);   /* runtime/threads.c */
+static int pend_card = -1;
+static unsigned pend_at;
+
+void rt_fusion_pending(int unit1, int unit2)
+{
+    int c1 = SzDuel_GetUnitCardNo(unit1 >> 8, unit1 & 0xFF), c2 = SzDuel_GetUnitCardNo(unit2 >> 8, unit2 & 0xFF);
+    unsigned f = (c1 >= 0 && c1 < 0x400 && c2 >= 0 && c2 < 0x400) ? Fusion(c1, c2) : 999;
+    pend_card = f != 999 ? (int)f : -1;
+    pend_at = rt_vblanks();
+}
+
+void rt_fusion_added(void *unit)
+{
+    int card;
+    if (pend_card < 0 || !unit) return;
+    if (rt_vblanks() - pend_at > 1200) { pend_card = -1; return; }
+    card = *(const uint16_t *)((const uint8_t *)unit + 0x3C);
+    if (card == pend_card) { rt_fusion_mark(unit, card); pend_card = -1; }
 }
