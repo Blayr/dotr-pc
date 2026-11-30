@@ -174,8 +174,24 @@ POut ps_main(VOut i)
     }
     cc = blend_c == 0 ? a : fix;
     o.c1 = float4(0, 0, 0, (float)cc / 128.0f);
+    float3 src = float3(r, g, b);   // the source part for the target (set from r g b below unless worked out here)
+    bool exact_src = false;
     if (flags & F_ABE) {
         bool off = (flags & F_PABE) && !(a & 0x80);   // PABE: not blended
+        if (!off && !(flags & F_DIRECT) && dfactor >= 2) {
+            // The GS floors the whole (A - B) * C >> 7, destination included; the hardware works the destination's
+            // share out exactly. So the source's share is left unfloored and what the floor takes on average comes
+            // off it (a black overlay fading the picture: its source share is 0, the floor of a negative product).
+            float c = (float)cc / 128.0f;
+            src = ks_mode == 0 ? float3(0, 0, 0) : ks_mode == 1 ? src * c : ks_mode == 3 ? src * (1.0f - c) :
+                  ks_mode == 4 ? src * (1.0f + c) : src;
+            {   // the floor takes a multiple of g / 128 (g: C's lowest set bit), (1 - g / 128) / 2 on average: 0 at C = 128
+                int g = cc == 0 ? 128 : min(cc & -cc, 128);
+                float loss = 0.5f * (1.0f - (float)g / 128.0f);
+                src += (bop == 2) ? loss : -loss;
+            }
+            exact_src = true;
+        }
         if (off) o.c1.a = (float)pabe_one;
         else if (ks_mode == 0) { r = 0; g = 0; b = 0; }
         else if (ks_mode == 1) { r = (r * cc) >> 7; g = (g * cc) >> 7; b = (b * cc) >> 7; }
@@ -197,10 +213,11 @@ POut ps_main(VOut i)
         if (flags & F_REVSUB) bias = -bias;   // destination - source: the source part takes it negated
     }
     if (flags & F_FBA) a |= 0x80;
+    if (!exact_src) src = float3(r, g, b);
     {   // the source part in the target's offset scale: the destination's offset times its factor is taken off again
         float f = dfactor == 0 ? 0.0f : dfactor == 1 ? 1.0f : dfactor == 2 ? o.c1.a : 1.0f - o.c1.a;
         float k = bop == 0 ? KLO * (1.0f - f) : bop == 1 ? KLO * (1.0f + f) : -KLO * (1.0f - f);
-        o.c0 = float4(((float3(r, g, b) + bias) + k) / KDEN, (float)(a & 0xFF) / 255.0f);
+        o.c0 = float4(((src + bias) + k) / KDEN, (float)(a & 0xFF) / 255.0f);
     }
     return o;
 }
