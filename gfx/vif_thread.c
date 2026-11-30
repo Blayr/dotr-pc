@@ -220,6 +220,15 @@ void gfx_sync_path(void)
     if (!vif_thread_on) return;
     vif_thread_sync();
     gs_thread_mark();   /* the frame's drawing is all queued for the GS worker */
+    {   /* at most DOTR_GS_AHEAD frames (default 1) not yet drawn by the GS worker (gs_thread_wait_mark) */
+        static int ahead = -1;
+        if (ahead < 0) { const char *e = getenv("DOTR_GS_AHEAD"); ahead = e ? atoi(e) : 1; }
+        if (ahead > 0 && gs_thread_marks() > (unsigned)ahead) gs_thread_wait_mark(gs_thread_marks() - (unsigned)ahead);
+        if (ahead == 1 && gs_thread_marks() > 1) {   /* the displayed frame is finished now: on screen if missed */
+            void gfx_sync_catchup(unsigned done);
+            gfx_sync_catchup(gs_thread_marks() - 1);
+        }
+    }
 }
 
 void vif_thread_start(void)

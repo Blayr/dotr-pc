@@ -40,6 +40,7 @@ static volatile LONG hold_req, paused;   /* gs_thread_hold: the worker waits bet
 static LONGLONG mark_pos[MARKS];         /* the queue's end at each of the game's last sceGsSyncPath calls */
 static unsigned mark_n, reached_n;       /* marks so far; the newest one the worker had drawn up to at a hold */
 static int held;                         /* the game thread holds it (gs_thread_sync returns at once meanwhile) */
+static volatile LONGLONG wait_pos = -1;  /* gs_thread_wait_mark: the worker wakes the game thread once it is past this */
 static SRWLOCK lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE cv_work = CONDITION_VARIABLE_INIT, cv_done = CONDITION_VARIABLE_INIT;
 static HANDLE worker;
@@ -95,6 +96,11 @@ static DWORD WINAPI worker_main(LPVOID arg)
                 r += (LONGLONG)(sizeof(entry) + (size_t)e->nq * 16);
             }
             InterlockedExchange64(&rpos, r);   /* the game thread waiting for room polls this */
+            if (wait_pos >= 0 && r >= wait_pos) {   /* gs_thread_wait_mark */
+                AcquireSRWLockExclusive(&lock);
+                WakeAllConditionVariable(&cv_done);
+                ReleaseSRWLockExclusive(&lock);
+            }
         }
     }
     AcquireSRWLockExclusive(&lock);
@@ -217,6 +223,30 @@ void gs_thread_mark(void)
 {
     mark_n++;
     mark_pos[mark_n % MARKS] = InterlockedCompareExchange64(&wpos, 0, 0);   /* the VIF1 worker, its producer, is idle */
+}
+
+/* sceGsSyncPath with VIF1 on its worker (vif_thread.c): wait until the worker has drawn up to mark n. The PS2's
+ * sceGsSyncPath waits for all of the frame's drawing; here the game may run one frame ahead of the GS worker (the
+ * overlap that makes the workers pay) but no more. Without the bound a frame slower to draw than the game is to build
+ * left the worker ever further behind: the displayed frame was never finished when the vblank looked, and the picture
+ * stood still for seconds (a full duel board, ten 3D models) instead of the game slowing down as on the PS2. */
+void gs_thread_wait_mark(unsigned n)
+{
+    LONGLONG target;
+    double c0;
+    if (!gs_thread_on || t_worker || held || n == 0 || n > mark_n || n + MARKS <= mark_n) return;
+    target = mark_pos[n % MARKS];
+    if (InterlockedCompareExchange64(&rpos, 0, 0) >= target) return;
+    c0 = gfx_ms_now();
+    AcquireSRWLockExclusive(&lock);
+    InterlockedExchange64(&wait_pos, target);
+    while (InterlockedCompareExchange64(&rpos, 0, 0) < target) {
+        WakeConditionVariable(&cv_work);
+        SleepConditionVariableSRW(&cv_done, &lock, 5, 0);
+    }
+    InterlockedExchange64(&wait_pos, -1);
+    ReleaseSRWLockExclusive(&lock);
+    gfx_t_gs_wait += gfx_ms_now() - c0;
 }
 
 void gs_thread_release(void)

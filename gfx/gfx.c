@@ -124,12 +124,42 @@ int gfx_display_frame(const hw_u32 **rgba, int *w, int *h)
 
 /* The GPU renderer's picture straight to the window: read out on the GPU only when something changed (as
  * gfx_display_frame decides), then copied into the back buffer. */
+static void *p_tex;      /* the picture on screen (present_gpu, or gfx_sync_catchup) */
+static int p_tw, p_th, p_fresh, p_caught;   /* p_caught: read by gfx_sync_catchup, the display not changed since */
+static u32 p_gen;        /* the frame end it was read at */
+static u64 p_last[7];
+
+/* sceGsSyncPath with VIF1 on its worker, once the GS worker has drawn up to mark done (gs_thread_wait_mark): the
+ * displayed buffer (the game swaps after this call) is that finished frame. When the vblank has not shown it (it reads
+ * a frame only once the worker is past its end, and the game swaps again right after its sync returns, so under load a
+ * vblank rarely fell in that window: 150-300 ms with no new picture), it is read out here, the worker held meanwhile. */
+void gfx_sync_catchup(unsigned done)
+{
+    u64 key[7];
+    int fw, fh;
+    void *t;
+    if (cfg.headless || !gs_gpu_only || movie_rgba || gfx_no_draw || !p_tex) return;
+    if ((int)(p_gen - done) >= 0) return;   /* shown already, or a newer one */
+    key[0] = gs.pmode; key[1] = gs.dispfb[0]; key[2] = gs.dispfb[1]; key[3] = gs.display[0]; key[4] = gs.display[1];
+    key[5] = gs.smode2; key[6] = gs.bgcolor;
+    /* the game syncs twice a frame (a mark mid-frame too): the same displayed buffer, read at the last sync */
+    if (p_caught && done - p_gen < 2 && !memcmp(key, p_last, sizeof key)) return;
+    gs_thread_hold();
+    gs_flush();
+    if (gs_display_size(&fw, &fh) && (t = gs_gpu_picture(fw, fh)) != NULL) {
+        p_tex = t; p_tw = fw; p_th = fh; p_gen = done; memcpy(p_last, key, sizeof key); p_fresh = 1; p_caught = 1;
+        if (getenv("DOTR_PRESENT_TRACE")) hw_log(2, "present: sync read, frame end %u, dispfb %llx/%llx", done, (unsigned long long)key[1], (unsigned long long)key[2]);
+    }
+    gs_thread_release();
+}
+
 static void present_gpu(void)
 {
-    static void *tex;
-    static int tw, th;
-    static u32 gen;
-    static u64 last[7];
+#define tex p_tex
+#define tw p_tw
+#define th p_th
+#define gen p_gen
+#define last p_last
     u64 key[7];
     int fw, fh;
     key[0] = gs.pmode; key[1] = gs.dispfb[0]; key[2] = gs.dispfb[1]; key[3] = gs.display[0]; key[4] = gs.display[1];
@@ -143,6 +173,13 @@ static void present_gpu(void)
     u32 now_gen = vif_thread_on ? gfx_shown_mark : gs_write_gen;
     int reuse;
     if (vif_thread_on && gs_thread_marks() != marks_seen) { marks_seen = gs_thread_marks(); fields_since = 0; }
+    if (p_fresh) {   /* gfx_sync_catchup read the displayed frame out since the last vblank */
+        p_fresh = 0;
+        fields_since = 0;
+        display_record_texture(tex, tw, th);
+        display_present_texture(tex, tw, th);
+        return;
+    }
     /* VIF1 on its worker: the game swaps buffers right after sceGsSyncPath, while the GS worker may still be drawing
      * the frame it now displays (reading it then showed it half drawn: models flickered in battles and on the board).
      * So display settings that changed wait for the frame end marked when they were seen; a new picture otherwise
@@ -151,6 +188,7 @@ static void present_gpu(void)
         if (memcmp(key, pend, sizeof key)) { memcpy(pend, key, sizeof key); need = gs_thread_marks(); }
         if (!tex) reuse = 0;
         else if ((int)(now_gen - need) < 0) reuse = 1;                       /* the displayed frame is not done yet */
+        else if (p_caught && now_gen - gen < 3 && !memcmp(key, last, sizeof key)) reuse = 1;   /* read at the sync */
         else reuse = gen == now_gen && !memcmp(key, last, sizeof key) && ++fields_since < 8;
         if (reuse && fields_since >= 8 && gs_thread_marks() == marks_seen) reuse = 0;   /* nothing syncs: read anyway */
     } else reuse = tex && gen == now_gen && !memcmp(key, last, sizeof key);
@@ -162,11 +200,17 @@ static void present_gpu(void)
         if (!gs_display_size(&fw, &fh)) return;
         tex = gs_gpu_picture(fw, fh);
         if (!tex) return;
-        tw = fw; th = fh; gen = now_gen; memcpy(last, key, sizeof key);
+        tw = fw; th = fh; gen = now_gen; memcpy(last, key, sizeof key); p_caught = 0;
+        if (getenv("DOTR_PRESENT_TRACE")) hw_log(2, "present: vblank read, frame end %u (need %u), dispfb %llx/%llx", now_gen, need, (unsigned long long)key[1], (unsigned long long)key[2]);
         fields_since = 0;
         display_record_texture(tex, tw, th);
     }
     display_present_texture(tex, tw, th);
+#undef tex
+#undef tw
+#undef th
+#undef gen
+#undef last
 }
 
 /* Every ~5 s in a window, one log line with the real speed: fields per second, the slowest field, and what the

@@ -132,6 +132,7 @@ unsigned gs_thread_hold(void);  /* the GS worker stops between two entries (the 
 void gs_thread_release(void);
 void gs_thread_mark(void);      /* the queue's end as the frame's end (sceGsSyncPath) */
 unsigned gs_thread_marks(void); /* how many so far */
+void gs_thread_wait_mark(unsigned n);   /* wait until the worker has drawn up to mark n */
 extern unsigned gfx_shown_mark; /* gfx.c: the frame mark drawn by the vblank's hold (a new picture only after a new one) */
 /* vif_thread.c: VIF1 and the VU1 programs on a worker (with the GS worker, the game) */
 extern int vif_thread_on;
