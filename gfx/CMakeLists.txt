@@ -1,6 +1,6 @@
 # Lane G: the graphics core (DMA, VIF1, VU1, GIF, GS software renderer, D3D11 window, capture/replay).
 set(GFX_SOURCES
-  gs_mem.c gs.c gs_draw.c gs_display.c gif.c vif1.c vu1.c dma.c capture.c gfx.c display_d3d11.c vu0/vu0.c gs_fast.c gs_par.c gs_thread.c gpu/gs_gpu.c)
+  gs_mem.c gs.c gs_draw.c gs_display.c gif.c vif1.c vu1.c dma.c capture.c gfx.c display_d3d11.c vu0/vu0.c gs_fast.c gs_par.c gs_thread.c gpu/gs_gpu.c gpu/fast.c)
 
 add_library(gfx STATIC ${GFX_SOURCES})
 target_include_directories(gfx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -48,7 +48,24 @@ foreach(v vs ps ps_direct)
     COMMENT "fxc: gpu/draw.hlsl (${v})")
   list(APPEND GPU_SHADER_HEADERS ${GPU_SHADER_DIR}/draw_${v}.h)
 endforeach()
-set_source_files_properties(gpu/gs_gpu.c PROPERTIES OBJECT_DEPENDS "${GPU_SHADER_HEADERS}")
+# renderer=fast (gpu/fast.c): its draw shaders and the conversions between GS memory and its surfaces
+foreach(fe "fast_vs;fast_draw;vs_5_0;vs_main" "fast_ps;fast_draw;ps_5_0;ps_main"
+           "fast_load_cs;fast_conv;cs_5_0;cs_load" "fast_store_cs;fast_conv;cs_5_0;cs_store"
+           "fast_zstore_cs;fast_conv;cs_5_0;cs_zstore" "fast_full_vs;fast_conv;vs_5_0;vs_full"
+           "fast_zload_ps;fast_conv;ps_5_0;ps_zload" "fast_tex_cs;fast_conv;cs_5_0;cs_tex")
+  list(GET fe 0 out)
+  list(GET fe 1 src)
+  list(GET fe 2 prof)
+  list(GET fe 3 entry)
+  add_custom_command(OUTPUT ${GPU_SHADER_DIR}/${out}.h
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${GPU_SHADER_DIR}
+    COMMAND "${DOTR_FXC}" -nologo -O3 -T ${prof} -E ${entry} -Vn g_${out} -Fh ${GPU_SHADER_DIR}/${out}.h
+            ${CMAKE_CURRENT_SOURCE_DIR}/gpu/${src}.hlsl
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/${src}.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/gpu/gs_mem.hlsli
+    COMMENT "fxc: gpu/${src}.hlsl (${entry})")
+  list(APPEND GPU_SHADER_HEADERS ${GPU_SHADER_DIR}/${out}.h)
+endforeach()
+set_source_files_properties(gpu/gs_gpu.c gpu/fast.c PROPERTIES OBJECT_DEPENDS "${GPU_SHADER_HEADERS}")
 target_include_directories(gfx PRIVATE ${GPU_SHADER_DIR})
 # SSE2 float maths with no FMA contraction: the VU and GS maths must not change with the optimiser.
 target_compile_options(gfx PRIVATE /arch:SSE2 /clang:-ffp-contract=off -fno-strict-aliasing /Z7)   # /Z7: line info in dotr.pdb for profiles and crash logs

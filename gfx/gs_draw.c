@@ -8,6 +8,7 @@
 #include "gs_fast.h"
 #include "gs_par.h"
 #include "gpu/gs_gpu.h"
+#include "gpu/fast.h"
 
 #define BITS(v, lo, n) ((u32)(((v) >> (lo)) & ((1ull << (n)) - 1)))
 
@@ -1026,6 +1027,7 @@ static void wait_inflight(void)
 void gs_flush(void)
 {
     qbatch b;
+    gs_fast_flush();
     gs_gpu_flush();
     wait_inflight();
     if (!qn) { gs_tex_free_retired(); return; }
@@ -1257,6 +1259,32 @@ static int reads_beyond_texture(const draw_env *e)
     return x1 >= (1u << e->tw) || y1 >= (1u << e->th);
 }
 
+/* renderer=fast (gpu/fast.c): the state it needs */
+static void fast_state_of(const draw_env *e, fast_state *f)
+{
+    int i, j;
+    memset(f, 0, sizeof *f);
+    f->tme = e->tme; f->fge = e->fge; f->abe = e->abe; f->fst = e->fst; f->iip = e->iip;
+    f->fbp = e->fbp; f->fbw = e->fbw; f->fpsm = e->fpsm; f->fbmsk = e->fbmsk;
+    f->zbp = e->zbp; f->zpsm = e->zpsm; f->zmsk = (u32)e->zmsk;
+    f->ate = e->ate; f->atst = e->atst; f->aref = e->aref; f->afail = e->afail; f->date = e->date; f->datm = e->datm;
+    f->zte = e->zte; f->ztst = e->ztst;
+    f->scx0 = e->scx0; f->scx1 = e->scx1; f->scy0 = e->scy0; f->scy1 = e->scy1;
+    f->a = e->a; f->b = e->b; f->c = e->c; f->d = e->d; f->fix = e->fix; f->pabe = e->pabe; f->fba = e->fba;
+    f->colclamp = e->colclamp; f->dthe = e->dthe; f->scanmsk = e->scanmsk;
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++) {
+            u32 k = (u32)(i * 4 + j), nib = (u32)e->dimx[i][j] & 0xF;
+            if (k < 8) f->dimx_lo |= nib << (k * 4); else f->dimx_hi |= nib << ((k - 8) * 4);
+        }
+    f->tbp = e->tbp; f->tbw = e->tbw; f->tpsm = e->tpsm; f->tw = e->tw; f->th = e->th; f->tcc = e->tcc; f->tfx = e->tfx;
+    f->cpsm = e->cpsm; f->csa = e->csa;
+    f->wms = e->wms; f->wmt = e->wmt; f->minu = e->minu; f->maxu = e->maxu; f->minv = e->minv; f->maxv = e->maxv;
+    f->mmag = e->mmag; f->min_lin = (e->mmin == 1 || e->mmin == 4 || e->mmin == 5); f->mxl = e->mxl; f->lcm = e->lcm;
+    f->lodk = e->lodk;
+    f->ta0 = e->ta0; f->ta1 = e->ta1; f->aem = e->aem; f->fogr = e->fogr; f->fogg = e->fogg; f->fogb = e->fogb;
+}
+
 static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
 {
     gpu_prim p;
@@ -1278,6 +1306,11 @@ static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
             if (llo < tlo) tlo = llo;
             if (lhi > thi) thi = lhi;
         }
+    }
+    if (gs_fast_on && type >= 3 && type <= 6) {   /* renderer=fast: the GPU's own pipeline when it can */
+        fast_state fs;
+        fast_state_of(e, &fs);
+        if (gs_fast_prim(&fs, v, (int)type, &p, tlo, thi)) return;
     }
     prim_ranges(e, v, nv, 0, wlo, whi, &nw);
     if (r == 2) {   /* the CPU walks the line as draw_line does; the GPU gets its pixels in order */

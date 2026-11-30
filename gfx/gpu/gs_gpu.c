@@ -16,6 +16,7 @@
 #include "draw_ps.h"
 #include "draw_ps_direct.h"
 #include "../gs_fast.h"
+#include "fast.h"
 
 int gs_gpu_on, gs_gpu_only;
 
@@ -53,6 +54,7 @@ static int nbatch;
 static u8 tdirty[16384];                              /* blocks written since tmem last copied them */
 static u32 clut_next, clut_used;                      /* ring of CLUT versions */
 static u32 clut_cur;                                  /* the version the next primitives use */
+static u32 clut_serial;                               /* counts versions made (the fast renderer's texture keys) */
 static struct { u32 cbp, cpsm, csm, csa, n, cbw, cou, cov, lo, hi; int valid; } clut_prev;   /* the last load */
 
 #define PIC_MAX (1024 * 1024)
@@ -208,6 +210,7 @@ static void stats_log(void)
 void gs_gpu_shutdown(void)
 {
     int q;
+    gs_fast_shutdown();
     stats_log();
     for (q = 0; q < TQ_N; q++) {
         RELEASE(tq[q].disj, ID3D11Query); RELEASE(tq[q].t0, ID3D11Query); RELEASE(tq[q].t1, ID3D11Query);
@@ -351,6 +354,7 @@ static void mark_stale(u32 lo, u32 hi)
 void gs_gpu_load_mem(void)
 {
     if (!gs_gpu_on || !gs_vram) return;
+    gs_fast_mem_reset();   /* the fast renderer's targets and textures were of the memory replaced now */
     gs_gpu_flush();
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)mem, 0, NULL, gs_vram, 0, 0);
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)tmem, 0, NULL, gs_vram, 0, 0);
@@ -417,6 +421,7 @@ void gs_gpu_clut_load(u32 cbp, u32 cpsm, u32 csm, u32 csa, u32 n, u32 cbw, u32 c
     same = clut_prev.valid && clut_prev.cbp == cbp && clut_prev.cpsm == cpsm && clut_prev.csm == csm &&
            clut_prev.csa == csa && clut_prev.n == n && clut_prev.cbw == cbw && clut_prev.cou == cou && clut_prev.cov == cov;
     if (same) return;   /* unchanged since: clut_prev.valid drops when its blocks are written (clut_touch) */
+    gs_fast_mem_read(lo, hi);
     if (batch_writes(lo, hi)) gs_gpu_flush();   /* queued draws write its source: they land first */
     if (clut_used >= CLUT_SLOTS - 1) gs_gpu_flush();   /* queued primitives may still use the slot it reuses */
     {
@@ -440,6 +445,7 @@ void gs_gpu_clut_load(u32 cbp, u32 cpsm, u32 csm, u32 csa, u32 n, u32 cbw, u32 c
     if (st_on == 2) fs_clut++;
     }
     clut_cur = clut_next;
+    clut_serial++;
     clut_next = (clut_next + 1) % CLUT_SLOTS;
     clut_used++;
     clut_prev.cbp = cbp; clut_prev.cpsm = cpsm; clut_prev.csm = csm; clut_prev.csa = csa; clut_prev.n = n;
@@ -453,6 +459,7 @@ static void clut_touch(u32 lo, u32 hi)
 }
 
 u32 gs_gpu_clut_slot(void) { return clut_cur; }
+u32 gs_gpu_clut_serial(void) { return clut_serial; }
 
 /* The raster-ordered writes keep primitives in order per screen pixel only. One batch therefore holds one frame/z
  * layout per memory area: a primitive that writes blocks the batch writes through another layout (base, width,
@@ -475,6 +482,10 @@ void gs_gpu_add_prim(const gpu_prim *p, u32 tex_lo, u32 tex_hi, const u32 *wlo, 
     int i, j;
     u64 key;
     if (!gs_gpu_on) return;
+    if (gs_fast_on) {   /* what the fast renderer's targets hold there goes to GS memory first */
+        if (p->tme) gs_fast_mem_read(tex_lo, tex_hi);
+        for (i = 0; i < nw; i++) gs_fast_mem_write(wlo[i], whi[i]);
+    }
     if (st_on == 2) {
         unsigned long long ar = (unsigned long long)(p->x1 > p->x0 ? p->x1 - p->x0 : 0) * (p->y1 > p->y0 ? p->y1 - p->y0 : 0);
         u32 tk = p->fbp | (p->fbw << 14) | ((u32)p->kind << 20) | ((u32)p->fpsm << 22);
@@ -521,6 +532,7 @@ int gs_gpu_read_mem_timeout(u32 *dst, unsigned ms)
     BOOL done = FALSE;
     DWORD t0 = GetTickCount();
     if (!gs_gpu_on) return 0;
+    gs_fast_mem_read(0, 16383);
     gs_gpu_flush();
     ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)mem_stage, 0, 0, 0, 0, (ID3D11Resource *)mem, 0, &box);
     qd.Query = D3D11_QUERY_EVENT; qd.MiscFlags = 0;
@@ -553,6 +565,7 @@ void gs_gpu_finish(void)
     ID3D11Query *q = NULL;
     BOOL done = FALSE;
     if (!gs_gpu_on) return;
+    gs_fast_flush();
     gs_gpu_flush();
     qd.Query = D3D11_QUERY_EVENT; qd.MiscFlags = 0;
     if (FAILED(ID3D11Device_CreateQuery(dev, &qd, &q))) return;
@@ -632,6 +645,7 @@ void gs_gpu_sync_cpu(u32 lo, u32 hi)
     u32 b;
     if (!gs_gpu_on || !gs_gpu_only || !gs_vram) return;
     if (hi > 16383) hi = 16383;
+    gs_fast_mem_read(lo, hi);
     for (b = lo; b <= hi; b++) {
         u32 e;
         D3D11_BOX box;
@@ -653,6 +667,7 @@ void gs_gpu_sync_cpu(u32 lo, u32 hi)
 void gs_gpu_read_mem(u32 *dst)
 {
     if (!gs_gpu_on) return;
+    gs_fast_mem_read(0, 16383);
     gs_gpu_flush();
     read_back(mem, mem_stage, dst, GS_MEM_BYTES);
     if (dst == gs_vram) memset(cstale, 0, sizeof cstale);
@@ -688,6 +703,7 @@ void gs_gpu_upload(u32 dbp, u32 dbw, u32 dpsm, u32 dsax, u32 dsay, u32 rrw, u32 
         u32 lo = 0, hi = 16383, r0 = first / rrw, r1 = (first + count - 1) / rrw;
         if (dsax + rrw <= 2048 && dsay + r1 < 2048)
             gs_rect_blocks(dpsm, dbp, dbw, dsax, dsay + r0, dsax + rrw - 1, dsay + r1, &lo, &hi);
+        gs_fast_mem_write(lo, hi);
         mark_dirty(lo, hi);
     }
     if (count > VALS_RING) {   /* more than the ring: in pieces */
@@ -743,6 +759,8 @@ void gs_gpu_copy(u32 sbp, u32 sbw, u32 spsm, u32 ssax, u32 ssay, u32 dbp, u32 db
     /* overlapping source and destination: the CPU's pixel order matters, so one thread walks it */
     gs_rect_blocks(spsm, sbp, sbw, ssax, ssay, ssax + rrw - 1, ssay + rrh - 1, &slo, &shi);
     gs_rect_blocks(dpsm, dbp, dbw, dsax, dsay, dsax + rrw - 1, dsay + rrh - 1, &dlo, &dhi);
+    gs_fast_mem_read(slo, shi);
+    gs_fast_mem_write(dlo, dhi);
     mark_dirty(dlo, dhi);
     mark_stale(dlo, dhi);
     memset(&k, 0, sizeof k);
@@ -784,6 +802,7 @@ void *gs_gpu_picture(int w, int h)
             return NULL;
         }
     }
+    gs_fast_mem_read(0, 16383);   /* the targets the TV shows */
     gs_gpu_flush();
     pcrtc_constants(&k, w, h);
     set_constants(&k, sizeof k);
@@ -849,6 +868,7 @@ void gs_gpu_readout(u32 *rgba, int w, int h)
     struct { struct circ c[2]; s32 ref1, fieldm, mmod, slbg, alp, w, h; u32 bg; } k;
     int i;
     if (!gs_gpu_on || w <= 0 || h <= 0 || w * h > PIC_MAX) return;
+    gs_fast_mem_read(0, 16383);
     gs_gpu_flush();
     {
     ST_BEGIN;
@@ -878,3 +898,21 @@ void gs_gpu_readout(u32 *rgba, int w, int h)
     ST_END(ST_READOUT);
     }
 }
+
+/* ---- for the fast renderer (fast.c): the device, GS memory's views, the CLUT versions --------------------------- */
+void gs_gpu_internals(void **d, void **c, void **muav, void **msrv, void **csrv)
+{
+    *d = dev; *c = ctx; *muav = mem_uav; *msrv = mem_srv; *csrv = clut_srv;
+}
+
+/* GS memory blocks lo..hi were written by the fast renderer (a render target written back): what the exact path
+ * keeps about them (texture copy, CPU copy, the last CLUT load's source) is out of date */
+void gs_gpu_note_mem_write(u32 lo, u32 hi)
+{
+    mark_dirty(lo, hi);
+    mark_stale(lo, hi);
+}
+
+/* DOTR_GPU_STATS=2: GPU timestamps around the fast renderer's work too (kind 0 draws, 3 copies); -1 when off */
+int gs_gpu_tq_begin(int kind) { return st_on == 2 ? tq_begin(kind) : -1; }
+void gs_gpu_tq_end(int i) { tq_end(i); }

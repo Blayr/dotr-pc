@@ -11,6 +11,7 @@
 #include "../gfx_internal.h"
 #include "../gs_fast.h"
 #include "../gpu/gs_gpu.h"
+#include "../gpu/fast.h"
 #include "gfx.h"
 #include "prof.h"
 
@@ -47,6 +48,7 @@ int main(int argc, char **argv)
     if (getenv("DOTR_GPU_CHECK") && !gs_gpu_init()) { fprintf(stderr, "gpu: not available\n"); return 1; }
     n = gfx_replay_capture(argv[1]);
     if (n < 0) { fprintf(stderr, "%s: not a capture\n", argv[1]); return 1; }
+    if (gs_fast_on) { char line[600]; gs_fast_flush(); gs_fast_report(line, sizeof line); printf("%s\n", line); }
     if (getenv("DOTR_GPU_CHECK")) {   /* GS memory and the TV picture on the GPU against the CPU's */
         static u32 gm[GS_MEM_WORDS];
         u32 i, bad = 0, first = 0;

@@ -65,4 +65,11 @@ void *gs_gpu_d3d_device(void);          /* ID3D11Device *, NULL when the GPU ren
 void *gs_gpu_picture(int w, int h);     /* ID3D11Texture2D * (R8G8B8A8 typeless), read out now */
 int  gs_gpu_picture_read(u32 *rgba, int w, int h);   /* that texture back to the CPU (checks) */
 
+/* for the fast renderer (fast.c) */
+void gs_gpu_internals(void **dev, void **ctx, void **mem_uav, void **mem_srv, void **clut_srv);
+void gs_gpu_note_mem_write(u32 lo, u32 hi);
+u32  gs_gpu_clut_serial(void);
+int  gs_gpu_tq_begin(int kind);   /* GPU timestamps (DOTR_GPU_STATS=2) around other work: -1 when off */
+void gs_gpu_tq_end(int i);   /* counts CLUT versions made: a texture key with gs_gpu_clut_slot */
+
 #endif

@@ -1,0 +1,51 @@
+/* fast.h - the fast GPU renderer (renderer=fast): GS primitives drawn by the GPU's own rasterizer, depth test and
+ * blending into render targets that cache GS frame and z buffers, with textures decoded once into GPU textures.
+ *
+ * GS memory (gs_gpu.c's buffer) stays the reference: a render target is loaded from it when first drawn into and
+ * written back when anything else reads or writes those blocks (transfers, CLUT loads, the TV read-out, the exact
+ * GPU renderer drawing what this one cannot). Close to the GS but not bit-exact (the hardware's rasterization
+ * rules, depth interpolation and blending rounding): renderer=gpu and renderer=exact stay the reference.
+ * Built on gs_gpu.c's device; on only with renderer=fast (gs_fast_on). */
+#ifndef DOTR_GPU_FAST_H
+#define DOTR_GPU_FAST_H
+
+#include "../gfx_internal.h"
+#include "gs_gpu.h"
+
+extern int gs_fast_on;
+
+/* The drawing state a fast primitive needs (filled by gs_draw.c from its draw_env) */
+typedef struct fast_state {
+    int tme, fge, abe, fst, iip;
+    u32 fbp, fbw, fpsm, fbmsk;
+    u32 zbp, zpsm, zmsk;
+    int ate, atst, aref, afail, date, datm, zte, ztst;
+    int scx0, scx1, scy0, scy1;
+    int a, b, c, d, fix, pabe, fba, colclamp, dthe, scanmsk;
+    u32 dimx_lo, dimx_hi;                       /* 4x4 dither matrix, 4 signed bits each, row-major */
+    u32 tbp, tbw, tpsm, tw, th, tcc, tfx, cpsm, csa;
+    int wms, wmt, minu, maxu, minv, maxv;
+    int mmag, min_lin, mxl, lcm, lodk;
+    u32 ta0, ta1, aem;
+    u32 fogr, fogg, fogb;
+} fast_state;
+
+int  gs_fast_init(void);   /* after gs_gpu_init: 1 when the fast renderer can run */
+void gs_fast_shutdown(void);
+
+/* One GS primitive (type 3-5 a triangle, 6 a sprite; v as gs_draw_prim got it; gp the exact path's set-up of it,
+ * whose sprite values give sprites the exact texture coordinates); tlo..thi the texture's blocks.
+ * Returns 1 when drawn, 0 when the fast renderer cannot draw it (the caller hands it to the exact GPU path). */
+int  gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_prim *gp, u32 tlo, u32 thi);
+
+void gs_fast_flush(void);                  /* issue the queued draws */
+
+/* GS memory is about to be read (blocks lo..hi) by something else: render targets holding newer pixels there are
+ * written back first. fast_mem_write: it is about to be written: targets there are written back and reloaded
+ * before they are drawn into again, textures decoded from there are dropped. */
+void gs_fast_mem_read(u32 lo, u32 hi);
+void gs_fast_mem_write(u32 lo, u32 hi);
+void gs_fast_mem_reset(void);              /* all of GS memory was replaced (capture start): drop everything */
+void gs_fast_report(char *buf, int size);  /* counters since the last call, one line */
+
+#endif

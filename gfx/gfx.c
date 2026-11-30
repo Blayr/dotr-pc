@@ -7,6 +7,7 @@
 #include "gs_par.h"
 #include "gs_fast.h"
 #include "gpu/gs_gpu.h"
+#include "gpu/fast.h"
 #include <string.h>
 
 static gfx_config cfg;
@@ -38,11 +39,13 @@ int gfx_init(const gfx_config *c)
          * told exact; headless runs and tests use the exact renderer unless told gpu. Without a GPU that can,
          * the exact renderer draws. */
         const char *r = getenv("DOTR_RENDERER");
-        int want_gpu = r ? !strcmp(r, "gpu") : !cfg.headless;
+        int want_fast = r && !strcmp(r, "fast");   /* renderer=fast: the GPU's own pipeline (gpu/fast.c), not bit-exact */
+        int want_gpu = r ? (!strcmp(r, "gpu") || want_fast) : !cfg.headless;
         if (want_gpu && gs_gpu_init()) {
             gs_gpu_only = 1;
             gs_gpu_load_mem();
-            hw_log(2, "gfx: the GPU renderer draws");
+            if (want_fast && gs_fast_init()) hw_log(2, "gfx: the fast GPU renderer draws (the exact GPU path for what it cannot)");
+            else hw_log(2, "gfx: the GPU renderer draws");
         } else {
             hw_log(2, "gfx: the exact renderer draws");
         }
