@@ -39,6 +39,11 @@ void gs_fast_shutdown(void);
  * Returns 1 when drawn, 0 when the fast renderer cannot draw it (the caller hands it to the exact GPU path). */
 int  gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_prim *gp, u32 tlo, u32 thi);
 
+/* a line's or point's pixels (gs_draw.c walks them): begin (0: the exact path draws it), one call per pixel, end */
+int  gs_fast_pix_begin(const fast_state *s, u32 tlo, u32 thi, int bx0, int by0, int bx1, int by1);
+void gs_fast_pix(int x, int y, int r, int g, int b, int a, u32 z, int f, float u, float v);
+void gs_fast_pix_end(void);
+
 void gs_fast_flush(void);                  /* issue the queued draws */
 
 /* GS memory is about to be read (blocks lo..hi) by something else: render targets holding newer pixels there are

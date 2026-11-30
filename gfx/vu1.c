@@ -56,13 +56,23 @@ static inline void qp_update(cyc_t now) { qp_update_ex(now, 0); }
 /* MAC, status and clip results land lazily: only an instruction that reads (or sets) them, a full event ring and
  * the end of a program bring them up to date, which gives the same values as landing every cycle (the D/I bits Q
  * sets and the bits MAC results set do not overlap, so their order does not matter). */
-static inline void flags_update_ex(cyc_t now, int all)
+/* status bits Z S (from a MAC value's low byte) and U O (its high byte, shifted by 2): nonzero nibbles */
+static const u8 nib2[256] = {
+#define N4(x) (((x) & 0x0F ? 1 : 0) | ((x) & 0xF0 ? 2 : 0))
+#define R16(b) N4(b), N4(b + 1), N4(b + 2), N4(b + 3), N4(b + 4), N4(b + 5), N4(b + 6), N4(b + 7), N4(b + 8), N4(b + 9), \
+               N4(b + 10), N4(b + 11), N4(b + 12), N4(b + 13), N4(b + 14), N4(b + 15)
+    R16(0x00), R16(0x10), R16(0x20), R16(0x30), R16(0x40), R16(0x50), R16(0x60), R16(0x70),
+    R16(0x80), R16(0x90), R16(0xA0), R16(0xB0), R16(0xC0), R16(0xD0), R16(0xE0), R16(0xF0)
+#undef R16
+#undef N4
+};
+
+static __declspec(noinline) void flags_land(cyc_t now, int all)
 {
-    if (!fq_n && !q_busy && !p_busy) return;
     while (fq_n && (all || CYC_LE(fq[fq_head].ready, now))) {
         flag_ev *e = &fq[fq_head];
         if (e->has_mac) {
-            u32 m = e->mac, sb = (m & 0x000F ? 1u : 0) | (m & 0x00F0 ? 2u : 0) | (m & 0x0F00 ? 4u : 0) | (m & 0xF000 ? 8u : 0);
+            u32 m = e->mac, sb = nib2[m & 0xFF] | ((u32)nib2[(m >> 8) & 0xFF] << 2);
             vu1.status = (vu1.status & ~0xFu) | sb | (sb << 6);   /* Z S U O, and their sticky copies */
             vu1.mac = m;
         }
@@ -70,17 +80,30 @@ static inline void flags_update_ex(cyc_t now, int all)
         fq_head = (fq_head + 1) & (FQ_N - 1);
         fq_n--;
     }
+}
+
+/* inlined: a call only when something has landed by now */
+static __forceinline void flags_update_ex(cyc_t now, int all)
+{
+    if (!fq_n && !q_busy && !p_busy) return;
+    if (fq_n && (all || CYC_LE(fq[fq_head].ready, now))) flags_land(now, all);
     qp_update_ex(now, all);
 }
 
-static inline void flags_update(cyc_t now) { flags_update_ex(now, 0); }
+static __forceinline void flags_update(cyc_t now) { flags_update_ex(now, 0); }
 static inline void flags_update_all(void) { flags_update_ex(0, 1); }
 
-static inline void flags_push(cyc_t ready, int has_mac, u32 mac, int has_clip, u32 clip)
+static __declspec(noinline) void flags_make_room(cyc_t ready)
+{
+    flags_update(ready - 4);   /* the issue cycle: at most 4 events are younger */
+    if (fq_n == FQ_N) flags_update_all();
+}
+
+/* inlined into every translated pair that queues a result (it was a call each time); a full ring is the rare case */
+static __forceinline void flags_push(cyc_t ready, int has_mac, u32 mac, int has_clip, u32 clip)
 {
     flag_ev *e;
-    if (fq_n == FQ_N) flags_update(ready - 4);   /* the issue cycle: at most 4 events are younger */
-    if (fq_n == FQ_N) flags_update_all();
+    if (fq_n == FQ_N) flags_make_room(ready);
     e = &fq[(fq_head + fq_n) & (FQ_N - 1)];
     e->ready = ready; e->has_mac = has_mac; e->mac = mac; e->has_clip = has_clip; e->clip = clip;
     fq_n++;
@@ -312,9 +335,19 @@ static __forceinline void fmac(upper_res *r, int op, u32 dest, const vu_vec *fs,
     }
     {   /* MAX, MINI: compared as VU floats (vf_in), the chosen operand's bits kept: fs's as they are, ft's as vf_in made
          * them (fmac_lanes, four lanes at once; the clamped values hold no NaN, and -0 and +0 compare equal alike) */
-        __m128i sraw = _mm_loadu_si128((const __m128i *)fs->u);
-        __m128 a = vf_in4_exact(sraw), b = vf_in4_exact(_mm_loadu_si128((const __m128i *)tv->u));
-        __m128i m = _mm_castps_si128(op == OP_MAX ? _mm_cmpge_ps(a, b) : _mm_cmple_ps(a, b));
+        __m128i sraw = _mm_loadu_si128((const __m128i *)fs->u), traw = _mm_loadu_si128((const __m128i *)tv->u);
+        __m128 a, b;
+        __m128i m;
+        /* no denormal, Inf or NaN in either operand (the usual case): vf_in changes nothing, the raw values compare
+         * the same (a zero is a zero either way) */
+        __m128i ab = _mm_set1_epi32(0x7FFFFFFF), sa = _mm_and_si128(sraw, ab), ta = _mm_and_si128(traw, ab);
+        __m128i big = _mm_set1_epi32(0x7F7FFFFF), small = _mm_set1_epi32(0x00800000), z = _mm_setzero_si128();
+        __m128i sp = _mm_or_si128(_mm_or_si128(_mm_cmpgt_epi32(sa, big), _mm_cmpgt_epi32(ta, big)),
+                                  _mm_or_si128(_mm_andnot_si128(_mm_cmpeq_epi32(sa, z), _mm_cmplt_epi32(sa, small)),
+                                               _mm_andnot_si128(_mm_cmpeq_epi32(ta, z), _mm_cmplt_epi32(ta, small))));
+        if (_mm_movemask_epi8(sp)) { a = vf_in4_exact(sraw); b = vf_in4_exact(traw); }
+        else { a = _mm_castsi128_ps(sraw); b = _mm_castsi128_ps(traw); }
+        m = _mm_castps_si128(op == OP_MAX ? _mm_cmpge_ps(a, b) : _mm_cmple_ps(a, b));
         __m128i v = _mm_or_si128(_mm_and_si128(m, sraw), _mm_andnot_si128(m, _mm_castps_si128(b)));
         _mm_storeu_si128((__m128i *)r->val.u, _mm_and_si128(v, dest_mask(dest)));
     }
@@ -778,9 +811,9 @@ static __forceinline int pair_step(runst *st, u32 pc, u32 lo, u32 hi, u64 skip, 
     st->cycle = cyc + 1;
 
 advance:
-    if (lin) {
+    if (lin) {   /* lin 2: a translated block counts these pairs itself where it leaves (gen_vu1x.py) */
         st->pc = (pc + 1) & 0x7FF;
-        if (++st->guard > 4000000) { hw_log(0, "vu1: program at %03x did not end", vu1.tpc); return 1; }
+        if (lin == 1 && ++st->guard > 4000000) { hw_log(0, "vu1: program at %03x did not end", vu1.tpc); return 1; }
         return 0;
     }
     if (st->ebit_pending) { st->pc = st->branch_pending ? st->branch_target & 0x7FF : (pc + 1) & 0x7FF; return 1; }

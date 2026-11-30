@@ -42,6 +42,19 @@ Battle animations, per picture (Mystical Elf's attack, replayed capture):
   picture, which alone is ~25-35 ms on a 2 GHz laptop core.
 - Fast GPU renderer (`renderer=fast`): hardware rasterization with caches, falling back to the exact path. Its GPU
   cost on the Deck is a few ms a picture; not yet measured on an integrated Intel GPU.
+- **VU1 translation, first round** (~15% fewer cycles, bit-exact): the run's pair counter is kept per block, MAX/MINI
+  skip the exact clamping when no operand is a denormal, Inf or NaN, the flag queue is inlined and lands with a
+  lookup table, one dispatch table. Battle picture: ~64 -> ~55 M cycles of VU1.
+- **Lines and points as a point list** (`gs_fast_pix`): the pixels of lines (silk, webs, the duel's antialiased lines)
+  were each a full primitive (state checks, two triangles, 456 bytes of vertices). Now the state is checked once per
+  line and each pixel is one point (76 bytes). Larvae Moth's picture: 89 -> 27 ms of GS work on the CPU, same pixels.
+
+## Battle animation survey (Steam Deck, `--fast`, entries 0-388 of 900 so far)
+
+Median frame cost 22 ms (budget 33). Over budget: Petit Moth (51 ms; ~800 primitives a picture with blend modes the
+fast renderer cannot do, random-looking ALPHA values the game itself sends: each one sends the frame buffer back to
+GS memory and reloads it), Jirai Gumo (47), Rhaimundos of the Red Sword (55; GPU-bound, ~140 million blended pixels a
+picture: about 58 ms even on a real PS2's GS), Larvae Moth (39, lines), Fiend's Hand (33, VU1-bound).
 
 ## To do, in order of value for low-end PCs
 
@@ -55,6 +68,8 @@ Battle animations, per picture (Mystical Elf's attack, replayed capture):
    (`DOTR_ANIM_SWEEP`), bot duel, intro. Record cycles per frame per stage.
 3. GPU cost on integrated graphics: the fast renderer's exact-path fallbacks and texture decodes.
 4. Hitches: worst frames of 40-60 ms in battles (model loads, first-use pipeline creation).
+5. Blend modes with the destination alpha as the factor (ALPHA C = 1) in the fast renderer, e.g. with a pixel
+   shader that reads the target (ROV), so primitives like Petit Moth's do not bounce the target to GS memory.
 
 ## How to measure
 

@@ -193,6 +193,8 @@ def generate(img):
            "#define VU1X_HASH 0x%08Xu" % fnv1a(img), ""]
     # one function per pair, no skipping: entry at any address
     for i in range(PAIRS):
+        if i in leaders:         # a block starts there: the table never names this pair alone
+            continue
         out.append("static int px%d(runst *st) { return pair_step(st, %d, 0x%08Xu, 0x%08Xu, 0, 0, %d); }" %
                    (i, i, lo[i], hi[i], i in nomac))
     out.append("")
@@ -204,6 +206,7 @@ def generate(img):
         body = ["static int bx%d(runst *stp)" % L, "{", "    runst s = *stp, *st = &s;", "    int r = 0;"]
         last_write = {}          # register -> pair index (within the block) of its latest write
         j, pc, end = 0, L, False
+        nlin = 0                 # lin pairs so far: they leave the run's pair count (guard) to the block's exits
         while not end and j < MAX_BLOCK and pc < used:
             skip = 0
             for r in range(1, 33):
@@ -211,9 +214,10 @@ def generate(img):
                 if (w is not None and j - w >= 4) or (w is None and j >= 3):
                     skip |= 1 << r
             plain = not lower_branch(lo[pc], hi[pc]) and not (hi[pc] & 0x40000000)
-            lin = 1 if (j > 0 and plain) else 0
-            body.append("    if (pair_step(st, %d, 0x%08Xu, 0x%08Xu, 0x%Xull, %d, %d)) { r = 1; goto out; }" %
-                        (pc, lo[pc], hi[pc], skip, lin, pc in nomac))
+            lin = 2 if (j > 0 and plain) else 0
+            nlin += lin == 2
+            body.append("    if (pair_step(st, %d, 0x%08Xu, 0x%08Xu, 0x%Xull, %d, %d)) { st->guard += %d; r = 1; goto out; }" %
+                        (pc, lo[pc], hi[pc], skip, lin, pc in nomac, nlin))
             writes = upper_writes(hi[pc]) | lower_writes(lo[pc], hi[pc])
             for r in range(1, 33):
                 if (writes >> r) & 1:
@@ -222,28 +226,30 @@ def generate(img):
                 # the delay slot runs too, then the generic logic has set the next pc
                 nxt = pc + 1
                 if nxt < used and not lower_branch(lo[nxt], hi[nxt]) and not (hi[nxt] & 0x40000000):
-                    body.append("    if (st->pc != %d) goto out;" % nxt)
-                    body.append("    if (pair_step(st, %d, 0x%08Xu, 0x%08Xu, 0, 0, %d)) { r = 1; goto out; }" %
-                                (nxt, lo[nxt], hi[nxt], nxt in nomac))
+                    body.append("    if (st->pc != %d) { st->guard += %d; goto out; }" % (nxt, nlin))
+                    body.append("    if (pair_step(st, %d, 0x%08Xu, 0x%08Xu, 0, 0, %d)) { st->guard += %d; r = 1; goto out; }" %
+                                (nxt, lo[nxt], hi[nxt], nxt in nomac, nlin))
+                body.append("    st->guard += %d;" % nlin)
                 end = True
             else:
                 if not lin:
-                    body.append("    if (st->pc != %d) goto out;" % (pc + 1))
+                    body.append("    if (st->pc != %d) { st->guard += %d; goto out; }" % (pc + 1, nlin))
                 pc += 1
                 j += 1
+        if not end:
+            body.append("    st->guard += %d;" % nlin)
         body += ["out:", "    *stp = s;", "    return r;", "}"]
         out += body
-    out += ["", "static int (*const px_table[%d])(runst *) = {" % PAIRS]
-    out += ["    " + ", ".join("px%d" % j for j in range(i, min(i + 16, PAIRS))) + "," for i in range(0, PAIRS, 16)]
-    out += ["};", "static int (*const bx_table[%d])(runst *) = {" % PAIRS]
+    # one dispatch table: the block that starts at an address, else that address's single pair
+    out += ["", "static int (*const bx_table[%d])(runst *) = {" % PAIRS]
     lset = set(leaders)
-    names = ["bx%d" % j if j in lset else "0" for j in range(PAIRS)]
+    names = ["bx%d" % j if j in lset else "px%d" % j for j in range(PAIRS)]
     out += ["    " + ", ".join(names[i:i + 16]) + "," for i in range(0, PAIRS, 16)]
     out += ["};", "",
             "static void run_x(void)", "{", "    runst st;", "    unsigned int csr = run_begin(&st);",
             "    for (;;) {",
-            "        int (*f)(runst *) = bx_table[st.pc] ? bx_table[st.pc] : px_table[st.pc];",
-            "        if (f(&st)) break;",
+            "        if (bx_table[st.pc](&st)) break;",
+            "        if (st.guard > 4000000) { hw_log(0, \"vu1: program at %03x did not end\", vu1.tpc); break; }",
             "    }",
             "    run_end(&st, csr);", "}", ""]
     return "\n".join(out)

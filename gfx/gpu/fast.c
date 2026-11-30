@@ -135,6 +135,7 @@ typedef struct bstate {
     int depth;      /* depth state index */
     D3D11_RECT sc;
     UINT8 wmask;    /* colour write mask */
+    int pts;        /* the batch is a point list (the pixels of lines and points: gs_fast_pix) */
 } bstate;
 
 #define VB_VERTS (3 * 65536)
@@ -559,7 +560,7 @@ static void flush_batch(void)
     ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
     ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &cur.sc);
     ID3D11DeviceContext_IASetInputLayout(ctx, layout);
-    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, cur.pts ? D3D11_PRIMITIVE_TOPOLOGY_POINTLIST : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11DeviceContext_IASetVertexBuffers(ctx, 0, 1, &vbuf, &stride, &off);
     ID3D11DeviceContext_VSSetShader(ctx, vs_draw, NULL, 0);
     ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &cb_draw);
@@ -672,7 +673,11 @@ static void put_vert(fvert *o, const gs_vertex *v, const gs_vertex *cv, const fa
     memset(o->sp0, 0, sizeof o->sp0); memset(o->sp1, 0, sizeof o->sp1);
 }
 
-int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_prim *gp, u32 tlo, u32 thi)
+static unsigned last_epoch = ~0u;   /* resolve's cache: the previous state, resolved in this epoch */
+
+/* The GS state as the fast renderer's batch state: 1 resolved into *out, 0 the exact path must draw it, 2 nothing
+ * is drawn (depth test NEVER, scissor empty) */
+static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
 {
     bstate st;
     int ks_mode = 0, dkey = 0, direct = 0, fb16, need_h, i;
@@ -680,11 +685,9 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
     ftex *t = NULL;
     static fast_state last_s;       /* the previous primitive's state, resolved into last_st in epoch last_epoch */
     static bstate last_st;
-    static unsigned last_epoch = ~0u;
-    if (!gs_fast_on) return 0;
     if (last_epoch == fast_epoch && !memcmp(s, &last_s, sizeof *s)) {   /* the same state: no checks, no lookups */
-        st = last_st;
-        goto emit;
+        *out = last_st;
+        return 1;
     }
     /* what it cannot draw: the exact path */
     if (s->date) EXACT(R_DATE);
@@ -692,7 +695,7 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
     if (s->fbw == 0) EXACT(R_OTHER);
     if (s->ate && s->atst != 1 && s->afail != 0) EXACT(R_AFAIL);
     if (s->fpsm != PSMCT32 && s->fpsm != PSMCT24 && s->fpsm != PSMCT16 && s->fpsm != PSMCT16S) EXACT(R_FPSM);
-    if (s->zte && s->ztst == 0) return 1;              /* depth test NEVER: nothing drawn */
+    if (s->zte && s->ztst == 0) return 2;              /* depth test NEVER: nothing drawn */
     if (s->tme && s->mxl) EXACT(R_MIP);
     if (s->tme && ((s->wms >= 2 && (u32)(s->wms == 2 ? s->maxu : (s->minu | s->maxu)) >= (1u << s->tw)) ||
                    (s->wmt >= 2 && (u32)(s->wmt == 2 ? s->maxv : (s->minv | s->maxv)) >= (1u << s->th)))) EXACT(R_REGION);
@@ -797,12 +800,46 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
         if (x1 > st.ct->w) x1 = st.ct->w;
         if (y1 > st.ct->h) y1 = st.ct->h;
         st.sc.left = s->scx0; st.sc.top = s->scy0; st.sc.right = x1; st.sc.bottom = y1;
-        if (st.sc.right <= st.sc.left || st.sc.bottom <= st.sc.top) return 1;   /* nothing inside */
+        if (st.sc.right <= st.sc.left || st.sc.bottom <= st.sc.top) return 2;   /* nothing inside */
     }
     last_s = *s; last_st = st; last_epoch = fast_epoch;
-emit:
+    *out = st;
+    return 1;
+}
+
+/* drawing over GS memory written since the target was loaded (pixels x0..x1, y0..y1 inclusive): written back and
+ * loaded again first */
+static void stale_fix(const bstate *st, int x0_, int y0_, int x1_, int y1_)
+{
+    int r;
+    if (!st->ct->stale && !(st->zt && st->zt->stale)) return;
+    for (r = 0; r < 2; r++) {
+        ftarget *t = r ? st->zt : st->ct;
+        u32 blo, bhi;
+        int x0 = x0_, y0 = y0_, x1 = x1_, y1 = y1_;
+        if (!t || !t->stale) continue;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 >= t->w) x1 = t->w - 1;
+        if (y1 >= t->h) y1 = t->h - 1;
+        if (x1 < x0 || y1 < y0) continue;
+        gs_rect_blocks(t->psm, t->bp, t->bw, (u32)x0, (u32)y0, (u32)x1, (u32)y1, &blo, &bhi);
+        if (bhi < t->slo || blo > t->shi) continue;
+        why = "drawn over GS memory written since it was loaded";
+        target_store(t);
+        target_load(t);   /* epoch moved: the cached state stays usable (same targets), the next primitive re-checks */
+    }
+}
+
+int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_prim *gp, u32 tlo, u32 thi)
+{
+    bstate st;
+    int i, rr;
+    if (!gs_fast_on) return 0;
+    rr = resolve(s, tlo, thi, &st);
+    if (rr != 1) return rr == 2;
     if (st.ct->stale || (st.zt && st.zt->stale)) {   /* drawing over GS memory written since the target was loaded */
-        int k, nv = type == 6 ? 2 : 3, r;
+        int k, nv = type == 6 ? 2 : 3;
         s32 mnx = v[0].x, mxx = v[0].x, mny = v[0].y, mxy = v[0].y;
         for (k = 1; k < nv; k++) {
             if (v[k].x < mnx) mnx = v[k].x;
@@ -810,22 +847,7 @@ emit:
             if (v[k].y < mny) mny = v[k].y;
             if (v[k].y > mxy) mxy = v[k].y;
         }
-        for (r = 0; r < 2; r++) {
-            ftarget *t = r ? st.zt : st.ct;
-            u32 blo, bhi;
-            int x0 = mnx >> 4, y0 = mny >> 4, x1 = (mxx + 15) >> 4, y1 = (mxy + 15) >> 4;
-            if (!t || !t->stale) continue;
-            if (x0 < 0) x0 = 0;
-            if (y0 < 0) y0 = 0;
-            if (x1 >= t->w) x1 = t->w - 1;
-            if (y1 >= t->h) y1 = t->h - 1;
-            if (x1 < x0 || y1 < y0) continue;
-            gs_rect_blocks(t->psm, t->bp, t->bw, (u32)x0, (u32)y0, (u32)x1, (u32)y1, &blo, &bhi);
-            if (bhi < t->slo || blo > t->shi) continue;
-            why = "drawn over GS memory written since it was loaded";
-            target_store(t);
-            target_load(t);   /* epoch moved: the cached state stays usable (same targets), the next primitive re-checks */
-        }
+        stale_fix(&st, mnx >> 4, mny >> 4, (mxx + 15) >> 4, (mxy + 15) >> 4);
     }
     if (nvq && (nvq + 6 > VB_VERTS || memcmp(&st, &cur, sizeof st) != 0)) {
         flush_batch();
@@ -876,6 +898,79 @@ emit:
     }
     n_fast++;
     return 1;
+}
+
+/* ---- the pixels of lines and points ------------------------------------------------------------------------- */
+
+/* gs_draw.c walks a line or point as the exact renderer does (draw_line / draw_point) and hands each pixel here: one
+ * vertex of a point list (a 1x1 square around the pixel's centre covers that pixel only), with the sprite set-up a
+ * 1x1 sprite there had (texture coordinate the pixel's own). The state is resolved once per line, not per pixel:
+ * lines were ~220,000 single-pixel sprites a picture in some battle animations (silk, webs), each checked as a
+ * primitive and sent as two triangles (6 vertices), 80 ms of CPU time and 100 MB of vertices a picture. */
+static bstate px_st;
+static int px_on, px_x0, px_y0, px_x1, px_y1;
+static u32 px_zmax;
+static float px_zscale;
+static unsigned px_n;
+
+/* 1: the pixels can follow (or nothing will be drawn); 0: the exact path must draw the whole primitive.
+ * bx0..by1: a box (pixels, inclusive) around every pixel the walk can give */
+int gs_fast_pix_begin(const fast_state *s, u32 tlo, u32 thi, int bx0, int by0, int bx1, int by1)
+{
+    bstate st;
+    int rr;
+    px_on = 0;
+    if (!gs_fast_on) return 0;
+    rr = resolve(s, tlo, thi, &st);
+    if (rr != 1) return rr == 2;
+    stale_fix(&st, bx0, by0, bx1, by1);
+    st.pts = 1;
+    if (nvq && memcmp(&st, &cur, sizeof st) != 0) flush_batch();
+    cur = st;
+    px_st = st;
+    px_zmax = zmax_of(s->zpsm); px_zscale = zscale_of(s->zpsm);
+    px_x0 = px_y0 = 0x7FFFFFFF; px_x1 = px_y1 = -0x7FFFFFFF;
+    px_n = 0;
+    px_on = 1;
+    return 1;
+}
+
+void gs_fast_pix(int x, int y, int r, int g, int b, int a, u32 z, int f, float u, float v)
+{
+    fvert *o;
+    if (!px_on) return;
+    if (nvq + 1 > VB_VERTS) { flush_batch(); cur = px_st; }
+    o = vq + nvq++;
+    o->x = (float)x + 0.5f; o->y = (float)y + 0.5f;
+    o->z = (float)(z > px_zmax ? px_zmax : z) * px_zscale;
+    o->r = (float)r; o->g = (float)g; o->b = (float)b; o->a = (float)a; o->f = (float)f;
+    o->s = 0.0f; o->t = 0.0f; o->q = 1.0f;
+    o->sp0[0] = (float)x; o->sp0[1] = u * 16.0f; o->sp0[2] = 0.0f; o->sp0[3] = 0.0f;
+    o->sp1[0] = 0.0f; o->sp1[1] = v * 16.0f; o->sp1[2] = v * 16.0f; o->sp1[3] = 1.0f;
+    if (x < px_x0) px_x0 = x;
+    if (x > px_x1) px_x1 = x;
+    if (y < px_y0) px_y0 = y;
+    if (y > px_y1) px_y1 = y;
+    px_n++;
+}
+
+void gs_fast_pix_end(void)
+{
+    if (!px_on) return;
+    px_on = 0;
+    if (!px_n) return;
+    px_st.ct->dirty = 1;
+    if (px_st.zt && (px_st.depth & 4)) px_st.zt->dirty = 1;
+    {
+        int x0 = px_x0, y0 = px_y0, x1 = px_x1 + 1, y1 = px_y1 + 1;
+        if (x0 < (int)px_st.sc.left) x0 = (int)px_st.sc.left;
+        if (y0 < (int)px_st.sc.top) y0 = (int)px_st.sc.top;
+        if (x1 > (int)px_st.sc.right) x1 = (int)px_st.sc.right;
+        if (y1 > (int)px_st.sc.bottom) y1 = (int)px_st.sc.bottom;
+        target_mark(px_st.ct, x0, y0, x1, y1);
+        if (px_st.zt && (px_st.depth & 4)) target_mark(px_st.zt, x0, y0, x1, y1);
+    }
+    n_fast += px_n;
 }
 
 /* ---- GS memory used by others ---------------------------------------------------------------------------------- */
