@@ -1315,7 +1315,10 @@ static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
     }
     if (gs_fast_on && type >= 3 && type <= 6) {   /* renderer=fast: the GPU's own pipeline when it can */
         static fast_state fs;   /* static: no 200-byte clear per primitive */
-        fast_state_of(e, &fs);
+        static u32 fs_gen;      /* built from the registers of that gs_state_gen (gs_fast_state_tag: resolve's cache) */
+        extern u32 gs_state_gen, gs_fast_state_tag;
+        if (fs_gen != gs_state_gen) { fast_state_of(e, &fs); fs_gen = gs_state_gen; }
+        gs_fast_state_tag = fs_gen;
         if (type == 6) {        /* sprites: sprite_rows' set-up gives the shader their exact texture coordinates */
             if (gpu_prim_of(e, v, type, &p) < 0) return;
             if (gs_fast_prim(&fs, v, (int)type, &p, tlo, thi)) return;
@@ -1335,6 +1338,7 @@ static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
             if ((v[k].y >> 4) > by1) by1 = v[k].y >> 4;
         }
         fast_state_of(e, &fast_px_fs);
+        { extern u32 gs_state_gen, gs_fast_state_tag; gs_fast_state_tag = gs_state_gen; }
         if (gs_fast_pix_begin(&fast_px_fs, tlo, thi, bx0 - 2, by0 - 2, bx1 + 2, by1 + 2)) {
             unsigned int csr = _mm_getcsr();
             _mm_setcsr(0x1F80u | (csr & 0x3Fu));
@@ -1415,7 +1419,18 @@ void gs_draw_prim(const gs_vertex *v, int n)
     u32 type = (u32)(gs.prim & 7);
     if (census_on < 0) census_on = getenv("DOTR_GS_CENSUS") ? atoi(getenv("DOTR_GS_CENSUS")) : 0;
     if (census_on > 0) census_add(type, gs_gpu_only ? 2 : (type != 7 && gs_par_threads() > 1) ? 1 : 0);
-    env_setup(&e);
+    {   /* the set-up from the registers, again only when one of them got a new value (gs_state_gen); the buffer tables
+         * are looked up each time (a lookup elsewhere may retire them) */
+        extern u32 gs_state_gen;
+        static draw_env cached;
+        static u32 cached_gen;
+        static int nocache = -1;
+        if (nocache < 0) nocache = getenv("DOTR_GS_STATE_CACHE") && getenv("DOTR_GS_STATE_CACHE")[0] == '0';
+        if (nocache || cached_gen != gs_state_gen) { env_setup(&cached); cached_gen = gs_state_gen; }
+        e = cached;
+        e.fbt = gs_fbtab_get(e.fbp, e.fbw, e.fpsm);
+        e.zbt = gs_fbtab_get(e.zbp, e.fbw, e.zpsm);
+    }
     if (e.tme && (tt_dump || tt_repl)) e.repl = tex_tools(&e, v, type == 0 ? 1 : (type <= 2 || type == 6) ? 2 : 3);
     if (gs_gpu_on && type != 7) {
         gpu_queue_prim(&e, v, type, type == 0 ? 1 : (type <= 2 || type == 6) ? 2 : 3);

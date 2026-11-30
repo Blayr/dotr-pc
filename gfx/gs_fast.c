@@ -59,10 +59,13 @@ void gs_mark_written(u32 blk_lo, u32 blk_hi)
     if (any) tc_bounds();
 }
 
+void gs_state_reset(void);   /* gs.c */
+
 void gs_invalidate_all(void)
 {
     int i;
     gs_write_gen++;
+    gs_state_reset();
     for (i = 0; i < TC_ENTRIES; i++) tc[i].used = 0;
     tc_bounds();
     gs_clut_gen++;

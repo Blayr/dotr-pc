@@ -398,8 +398,27 @@ static int gs_trace(void)
     return on;
 }
 
+/* gs_state_gen: changes whenever a register a primitive's drawing state comes from gets a new value (everything but
+ * vertex data and transfers): gs_draw_prim reuses its set-up while it stays the same (games resend unchanged state
+ * all the time; a full duel board draws ~50,000 primitives a frame). The shadow copies tell a new value from a resend. */
+u32 gs_state_gen = 1;
+static u64 state_shadow[0x50];
+static u8 state_known[0x50];
+
+void gs_state_reset(void)   /* gs_invalidate_all: the registers may have been replaced wholesale (a capture's state) */
+{
+    memset(state_known, 0, sizeof state_known);
+    gs_state_gen++;
+}
+
 void gs_write_reg(u32 reg, u64 v)
 {
+    static int nocache = -1;   /* DOTR_GS_STATE_CACHE=0: every state register write counts as a change (checking) */
+    if (nocache < 0) nocache = getenv("DOTR_GS_STATE_CACHE") && getenv("DOTR_GS_STATE_CACHE")[0] == '0';
+    if (reg < 0x50 && !(reg >= 0x01 && reg <= 0x05) && reg != 0x0A && reg != 0x0C && reg != 0x0D &&
+        (nocache || !state_known[reg] || state_shadow[reg] != v)) {
+        state_shadow[reg] = v; state_known[reg] = 1; gs_state_gen++;
+    }
     switch (reg) {
     case 0x00: gs.prim = v; gs.vcount = 0; break;
     case 0x01: gs.rgbaq = v; break;

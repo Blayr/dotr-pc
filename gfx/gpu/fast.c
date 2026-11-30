@@ -681,6 +681,7 @@ static void put_vert(fvert *o, const gs_vertex *v, const gs_vertex *cv, const fa
 }
 
 static unsigned last_epoch = ~0u;   /* resolve's cache: the previous state, resolved in this epoch */
+u32 gs_fast_state_tag;               /* gs_draw.c: the gs_state_gen the state passed next was built from (0: unknown) */
 
 /* The GS state as the fast renderer's batch state: 1 resolved into *out, 0 the exact path must draw it, 2 nothing
  * is drawn (depth test NEVER, scissor empty) */
@@ -694,7 +695,9 @@ static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
     ftex *t = NULL;
     static fast_state last_s;       /* the previous primitive's state, resolved into last_st in epoch last_epoch */
     static bstate last_st;
-    if (last_epoch == fast_epoch && !memcmp(s, &last_s, sizeof *s)) {   /* the same state: no checks, no lookups */
+    static u32 last_tag;
+    if (last_epoch == fast_epoch &&
+        ((gs_fast_state_tag && gs_fast_state_tag == last_tag) || !memcmp(s, &last_s, sizeof *s))) {   /* the same state */
         *out = last_st;
         return 1;
     }
@@ -823,7 +826,7 @@ static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
         st.sc.left = s->scx0; st.sc.top = s->scy0; st.sc.right = x1; st.sc.bottom = y1;
         if (st.sc.right <= st.sc.left || st.sc.bottom <= st.sc.top) return 2;   /* nothing inside */
     }
-    last_s = *s; last_st = st; last_epoch = fast_epoch;
+    last_s = *s; last_st = st; last_epoch = fast_epoch; last_tag = gs_fast_state_tag;
     *out = st;
     return 1;
 }
