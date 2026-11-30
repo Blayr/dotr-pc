@@ -42,6 +42,21 @@ executable `SLUS_205.15` inside has sha1 `bee9fc13d12ab2818822d905d820320fc6427f
 Once `gen\out` exists, `build.cmd` alone rebuilds. `build.cmd Package` builds without the developer switches (what a
 player gets).
 
+## Program icon
+
+The exes carry `loader/dotr.ico` (a rose drawn by `loader/make_icon.py`, CC0) unless you give them the game's own
+crest. That one is game art, so it is never in this repository: make it from your disc, outside the repository, where
+the build looks for it:
+
+    py loader\game_icon.py "D:\path\to\your.iso"           (the Lancastrian red rose shield)
+    py loader\game_icon.py "D:\path\to\your.iso" york      (or the Yorkist white rose medallion)
+
+It needs Pillow (`py -m pip install pillow`) and writes `..\DotR-PC-private\dotr.ico` (next to this folder); the next
+build uses it (the configure step prints `Program icon: ...`). For an icon kept elsewhere, `set DOTR_ICON=<path to an
+.ico>` before building, or pass `-DDOTR_ICON=...`. To put an icon on an exe you already built, without rebuilding:
+`py loader\set_icon.py build\Release\bin\DotR_GUI.exe <ico>`. Explorer may show an exe's old icon until its icon cache
+refreshes (`ie4uinit.exe -show`).
+
 ## Checks
 
 - `DotR.exe --selftest --iso <iso>`: memory layout, the disc, the game executable's checksum, game code reachable.
