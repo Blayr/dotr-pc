@@ -36,9 +36,15 @@ If Windows will not start the game
 Saves
   Your memory card is the folder Saves\card1 in this folder. Keep it when you move the game.
 
+Two ways to draw the game
+  "Yu-Gi-Oh! The Duelists of the Roses.exe" draws the game the fast way, for every graphics card. It looks the
+  same as the PlayStation 2 almost everywhere (some blends and edges can differ by a shade).
+  "Yu-Gi-Oh! The Duelists of the Roses (Accurate).exe" draws it exactly as the PlayStation 2 did. It needs a strong
+  graphics card (fine on recent Nvidia cards, slow on most others). Both use the same saves.
+
 If the picture looks wrong or the game does not start
-  The game is drawn by your graphics card. To use the slower drawing that does not need the graphics card,
-  make a text file called DotR-PC.ini in this folder with this line in it:
+  To use the slowest drawing, which does not need the graphics card at all, make a text file called DotR-PC.ini in
+  this folder with this line in it:
       renderer=exact
   If the game stops with a problem, a message tells you; the details are in DotR-PC.log in this folder and in a
   folder in "Reports".

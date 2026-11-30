@@ -35,17 +35,20 @@ int gfx_init(const gfx_config *c)
     vif1_reset();
     vu1_reset();
     gs_par_init(0);
-    {   /* renderer=gpu|exact (DOTR_RENDERER; the runtime sets it from DotR-PC.ini): in a window the GPU draws unless
-         * told exact; headless runs and tests use the exact renderer unless told gpu. Without a GPU that can,
-         * the exact renderer draws. */
+    {   /* renderer=fast|accurate|exact (DOTR_RENDERER; the runtime sets it from DotR-PC.ini or --accurate): in a window
+         * the fast GPU renderer draws unless told otherwise (fast: the GPU's own pipeline, gpu/fast.c, close to the GS
+         * but not bit-exact; accurate, or its old name gpu: the GS's rules on the GPU, exact, much slower on most
+         * GPUs but Nvidia's; exact: the CPU). Headless runs and tests use the exact renderer unless told. Without a
+         * GPU that can, the exact renderer draws. */
         const char *r = getenv("DOTR_RENDERER");
-        int want_fast = r && !strcmp(r, "fast");   /* renderer=fast: the GPU's own pipeline (gpu/fast.c), not bit-exact */
-        int want_gpu = r ? (!strcmp(r, "gpu") || want_fast) : !cfg.headless;
+        int accurate = r && (!strcmp(r, "accurate") || !strcmp(r, "gpu"));
+        int want_fast = r ? !strcmp(r, "fast") : !cfg.headless;
+        int want_gpu = r ? (accurate || want_fast) : !cfg.headless;
         if (want_gpu && gs_gpu_init()) {
             gs_gpu_only = 1;
             gs_gpu_load_mem();
             if (want_fast && gs_fast_init()) hw_log(2, "gfx: the fast GPU renderer draws (the exact GPU path for what it cannot)");
-            else hw_log(2, "gfx: the GPU renderer draws");
+            else hw_log(2, "gfx: the accurate GPU renderer draws");
         } else {
             hw_log(2, "gfx: the exact renderer draws");
         }

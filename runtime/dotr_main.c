@@ -41,7 +41,7 @@ int rt_first_mode(int mode)
     return g_debug_menu ? -1 : mode;
 }
 
-/* DotR-PC.ini "renderer=gpu|exact|fast", "window=maximized|fullscreen", "gpu_stepping=direct|exact", "saves=<folder>" and "profile=1" become DOTR_RENDERER /
+/* DotR-PC.ini "renderer=fast|accurate|exact" (default fast; gpu = accurate), "window=maximized|fullscreen", "gpu_stepping=direct|exact", "saves=<folder>" and "profile=1" become DOTR_RENDERER /
  * DOTR_GPU_STEPPING (for gfx_init), DOTR_SAVES (runtime/memcard.c) and DOTR_PROFILE (runtime/prof.c); an environment
  * variable already set wins */
 static void ini_to_env(void)
@@ -430,6 +430,7 @@ static int boot(dotr_memory_map *map, const wchar_t *cmd)
     gc.no_draw = gc.headless && !wcsstr(cmd, L"--shots ");    /* nobody looks: keep GS state, skip drawing */
     gc.gs_thread = 1;                       /* GIF/GS processing on a worker thread when the GPU draws */
     crash_install();
+    if (has_arg(cmd, L"--accurate") && !getenv("DOTR_RENDERER")) _putenv_s("DOTR_RENDERER", "accurate");   /* over the ini */
     ini_to_env();
     if (!gfx_init(&gc)) { con_printf("DotR-PC: graphics could not start\n"); return 1; }
     {

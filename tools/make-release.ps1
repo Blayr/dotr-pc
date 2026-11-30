@@ -17,7 +17,7 @@ $dst = Join-Path $out $name
 $zip = Join-Path $out "$name.zip"
 $exe = "Yu-Gi-Oh! The Duelists of the Roses.exe"
 
-foreach ($f in "DotR.exe", "DotR_GUI.exe", "dotr.dll") {
+foreach ($f in "DotR.exe", "DotR_GUI.exe", "DotR_GUI_Accurate.exe", "dotr.dll") {
     if (-not (Test-Path (Join-Path $bin $f))) { throw "not released: build\$cfg\bin\$f is missing (run build.cmd $cfg)" }
 }
 $dll = [IO.File]::ReadAllBytes((Join-Path $bin "dotr.dll"))
@@ -33,10 +33,12 @@ Write-Output "self-test: OK"
 
 if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
 New-Item -ItemType Directory -Force (Join-Path $dst "Saves\card1") | Out-Null
+$exe_acc = "Yu-Gi-Oh! The Duelists of the Roses (Accurate).exe"
 Copy-Item (Join-Path $bin "DotR_GUI.exe") (Join-Path $dst $exe)
+Copy-Item (Join-Path $bin "DotR_GUI_Accurate.exe") (Join-Path $dst $exe_acc)
 Copy-Item (Join-Path $bin "dotr.dll") $dst
 Copy-Item (Join-Path $root "tools\release\README.txt") $dst
-$files = @($exe, "dotr.dll", "README.txt")
+$files = @($exe, $exe_acc, "dotr.dll", "README.txt")
 if ($Dev) {
     Copy-Item (Join-Path $bin "DotR.exe") $dst
     Copy-Item (Join-Path $root "docs\DEVELOPING.md") $dst

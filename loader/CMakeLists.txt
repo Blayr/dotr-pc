@@ -32,3 +32,12 @@ target_compile_options(DotR_GUI PRIVATE /GS- /Gs999999 -fno-builtin)
 target_link_options(DotR_GUI PRIVATE /BASE:0x10000 /FIXED /DYNAMICBASE:NO /LARGEADDRESSAWARE
   /NODEFAULTLIB /ENTRY:rawMain /SUBSYSTEM:WINDOWS /STACK:65536,65536)
 target_link_libraries(DotR_GUI PRIVATE kernel32 user32)
+
+# the same window build that starts the accurate renderer (renderer=accurate: the GS drawn exactly, slower; the
+# release ships it as "... (Accurate).exe" beside the normal one)
+add_executable(DotR_GUI_Accurate WIN32 loader.c ${DOTR_RC})
+target_compile_definitions(DotR_GUI_Accurate PRIVATE DOTR_GUI DOTR_ACCURATE)
+target_compile_options(DotR_GUI_Accurate PRIVATE /GS- /Gs999999 -fno-builtin)
+target_link_options(DotR_GUI_Accurate PRIVATE /BASE:0x10000 /FIXED /DYNAMICBASE:NO /LARGEADDRESSAWARE
+  /NODEFAULTLIB /ENTRY:rawMain /SUBSYSTEM:WINDOWS /STACK:65536,65536)
+target_link_libraries(DotR_GUI_Accurate PRIVATE kernel32 user32)

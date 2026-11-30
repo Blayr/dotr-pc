@@ -95,6 +95,9 @@ DWORD CALLBACK rawMain(void)
 #ifdef DOTR_GUI
     SetEnvironmentVariableW(L"DOTR_GUI", L"1");     /* dotr.dll: message boxes instead of console text */
 #endif
+#ifdef DOTR_ACCURATE
+    SetEnvironmentVariableW(L"DOTR_RENDERER", L"accurate");   /* the "(Accurate)" program: wins over DotR-PC.ini */
+#endif
     m.abi_version = DOTR_LOADER_ABI;
     m.ok = map_memory(&m);
     if (!m.ok) {
