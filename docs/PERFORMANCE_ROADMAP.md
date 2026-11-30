@@ -48,6 +48,10 @@ Battle animations, per picture (Mystical Elf's attack, replayed capture):
 - **Lines and points as a point list** (`gs_fast_pix`): the pixels of lines (silk, webs, the duel's antialiased lines)
   were each a full primitive (state checks, two triangles, 456 bytes of vertices). Now the state is checked once per
   line and each pixel is one point (76 bytes). Larvae Moth's picture: 89 -> 27 ms of GS work on the CPU, same pixels.
+- **Any GS blend in the fast renderer** (F_PROG): blends the hardware cannot split (destination alpha as the factor,
+  PABE, ...) are worked out exactly in the shader from a copy of the target under the primitive, instead of sending the
+  target back to GS memory for the exact path. Plain D3D11 (no ROV), so it runs on low-end GPUs too. Petit Moth:
+  51 -> 28 ms a frame, Jirai Gumo 47 -> 26.
 
 ## Battle animation survey (Steam Deck, `--fast`, entries 0-388 of 900 so far)
 
@@ -68,8 +72,8 @@ picture: about 58 ms even on a real PS2's GS), Larvae Moth (39, lines), Fiend's 
    (`DOTR_ANIM_SWEEP`), bot duel, intro. Record cycles per frame per stage.
 3. GPU cost on integrated graphics: the fast renderer's exact-path fallbacks and texture decodes.
 4. Hitches: worst frames of 40-60 ms in battles (model loads, first-use pipeline creation).
-5. Blend modes with the destination alpha as the factor (ALPHA C = 1) in the fast renderer, e.g. with a pixel
-   shader that reads the target (ROV), so primitives like Petit Moth's do not bounce the target to GS memory.
+5. Programmable blend (F_PROG) copies the target under each such primitive (one draw each). Fine for a few hundred a
+   picture; a scene with thousands would want batching of non-overlapping primitives.
 
 ## How to measure
 

@@ -21,6 +21,7 @@ cbuffer fastc : register(b0)
     int    bop;          // its op: 0 add, 1 source - destination, 2 destination - source
     uint   rtex;         // the texture is a render target sampled directly (its PSM; 0: the decoded texture)
     uint   ta0, ta1, aem;   // TEXA, for a render target sampled as a 16- or 24-bit texture
+    uint   prog;            // F_PROG: the blend's A | B << 2 | C << 4 | D << 6, | 256 on a 24-bit frame buffer
 };
 
 // Colour targets hold (c + KLO) / KDEN for colour values c (0-255): R16G16B16A16_UNORM clamps exactly at 255 as the
@@ -42,9 +43,11 @@ cbuffer fastc : register(b0)
 #define F_DIRECT 2048u   // blending done here (the destination's factor is 0): no hardware blend
 #define F_DITHER_SRC 4096u   // hardware blend: dither and the truncation's bias on the source part
 #define F_REVSUB 8192u       // ... whose op is destination - source
+#define F_PROG 16384u        // any blend, worked out here from dstc (a copy of the target under the primitive)
 
 Texture2D<uint4> tex : register(t0);   // the decoded texture (R8G8B8A8_UINT), 2^tw x 2^th
 Texture2D<float4> rtx : register(t1);  // or a render target with the texture's layout and format (fast.c), (c + KLO) / KDEN
+Texture2D<float4> dstc : register(t2); // F_PROG: the target as the queued draws left it under this primitive
 
 struct VIn {
     float3 pos : POSITION;    // x, y in pixels (the sample point at the pixel's centre), z for the depth buffer
@@ -189,6 +192,30 @@ POut ps_main(VOut i)
         default: passed = a != aref; break;
         }
         if (!passed) discard;
+    }
+    if (flags & F_PROG) {   // the GS's blend exactly: Cv = ((A - B) * C >> 7) + D, any A B C D (fast.c F_PROG)
+        float4 dv = dstc.Load(int3(x, y, 0));
+        int3 cs = int3(r, g, b), cd = (int3)clamp(round(dv.rgb * KDEN - KLO), 0.0f, 255.0f), cv;
+        int ad = (int)round(dv.a * 255.0f);
+        uint pa = prog & 3u, pb = (prog >> 2) & 3u, pc = (prog >> 4) & 3u, pd = (prog >> 6) & 3u;
+        if (prog & 256u) ad = 0x80;                          // PSMCT24: no alpha, read as 1.0
+        else if (flags & F_FB16) {                           // PSMCT16: its one alpha bit, 5-bit colours as written back
+            ad = (ad & 0x80) ? 0x80 : 0;
+            cd = min((cd + 4) >> 3, 31) << 3;
+        }
+        int3 va = pa == 0u ? cs : pa == 1u ? cd : int3(0, 0, 0);
+        int3 vb = pb == 0u ? cs : pb == 1u ? cd : int3(0, 0, 0);
+        int3 vd = pd == 0u ? cs : pd == 1u ? cd : int3(0, 0, 0);
+        int c = pc == 0u ? a : pc == 1u ? ad : fix;            // (C = 3, reserved: FIX, as the exact renderer)
+        if ((flags & F_PABE) && !(a & 0x80)) cv = cs;        // PABE: not blended
+        else cv = (((va - vb) * c) >> 7) + vd;
+        if ((flags & F_FB16) && (flags & F_DTHE)) cv += dimx(x, y);
+        cv = clamp(cv, 0, 255);                              // COLCLAMP (fast.c takes only that)
+        if (flags & F_FB16) cv &= 0xF8;
+        if (flags & F_FBA) a |= 0x80;
+        o.c0 = float4(((float3)cv + KLO) / KDEN, (float)(a & 0xFF) / 255.0f);
+        o.c1 = float4(0, 0, 0, 0);
+        return o;
     }
     cc = blend_c == 0 ? a : fix;
     o.c1 = float4(0, 0, 0, (float)cc / 128.0f);

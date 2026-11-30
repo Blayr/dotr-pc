@@ -39,7 +39,7 @@ const char *gs_fast_writer = "?";   /* DOTR_FAST_TRACE: who calls gs_fast_mem_wr
 enum { R_DATE, R_SCANMSK, R_AFAIL, R_FPSM, R_MIP, R_REGION, R_FBMSK, R_CLAMP, R_BLEND, R_PABE, R_OTHER, R_N };
 static const char *r_name[R_N] = { "DATE", "SCANMSK", "alpha fail", "frame format", "mipmaps", "region beyond texture",
                                    "frame mask", "no colour clamp", "blend", "PABE", "other" };
-static unsigned long long n_fast, n_exact[R_N], n_load, n_store, n_tex, n_draws;
+static unsigned long long n_fast, n_exact[R_N], n_load, n_store, n_tex, n_draws, n_prog;
 #define EXACT(r) do { n_exact[r]++; return 0; } while (0)
 
 static ID3D11Device *dev;
@@ -76,6 +76,8 @@ typedef struct ftarget {
     ID3D11DepthStencilView *dsv;
     ID3D11UnorderedAccessView *uav;
     ID3D11ShaderResourceView *srv;
+    ID3D11Texture2D *copy;           /* a copy of what a programmable-blend primitive draws over (F_PROG) */
+    ID3D11ShaderResourceView *copy_srv;
 } ftarget;
 
 #define NT 16
@@ -108,7 +110,8 @@ typedef struct fcb {   /* fast_draw.hlsl's fastc */
     u32 fogcol, dimx_lo, dimx_hi;
     s32 blend_c, fix, ks_mode, pabe_one, dfactor, bop;
     u32 rtex, ta0, ta1, aem;       /* a render target sampled as the texture (its PSM), TEXA */
-    u32 pad[2];
+    u32 prog;                      /* F_PROG: the blend's A | B << 2 | C << 4 | D << 6 */
+    u32 pad1;
 } fcb;
 
 #define F_TME 1u
@@ -125,6 +128,7 @@ typedef struct fcb {   /* fast_draw.hlsl's fastc */
 #define F_DIRECT 2048u
 #define F_DITHER_SRC 4096u
 #define F_REVSUB 8192u
+#define F_PROG 16384u   /* any blend, worked out in the shader from a copy of the target (blend_split cannot split it) */
 
 typedef struct bstate {
     ftarget *ct, *zt;
@@ -135,6 +139,7 @@ typedef struct bstate {
     int depth;      /* depth state index */
     D3D11_RECT sc;
     UINT8 wmask;    /* colour write mask */
+    int prog;       /* F_PROG: each primitive is its own draw, over a fresh copy of the target under it */
     int pts;        /* the batch is a point list (the pixels of lines and points: gs_fast_pix) */
 } bstate;
 
@@ -312,6 +317,7 @@ static void target_free(ftarget *t)
     RELEASE(t->rtv, ID3D11RenderTargetView); RELEASE(t->dsv, ID3D11DepthStencilView);
     RELEASE(t->uav, ID3D11UnorderedAccessView); RELEASE(t->srv, ID3D11ShaderResourceView);
     RELEASE(t->tex, ID3D11Texture2D);
+    RELEASE(t->copy_srv, ID3D11ShaderResourceView); RELEASE(t->copy, ID3D11Texture2D);
     t->used = 0;
 }
 
@@ -567,8 +573,9 @@ static void flush_batch(void)
     ID3D11DeviceContext_PSSetShader(ctx, ps_draw, NULL, 0);
     ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &cb_draw);
     {
-        ID3D11ShaderResourceView *sv[2] = { cur.t ? cur.t->srv : NULL, cur.tt ? cur.tt->srv : NULL };
-        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 2, sv);
+        ID3D11ShaderResourceView *sv[3] = { cur.t ? cur.t->srv : NULL, cur.tt ? cur.tt->srv : NULL,
+                                            cur.prog && cur.ct ? cur.ct->copy_srv : NULL };
+        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 3, sv);
     }
     {   /* DOTR_FAST_TRACE=1: one line per draw (state, size); =2 also its GPU time (waits for each draw: slow) */
         static int trace = -1;
@@ -610,8 +617,8 @@ static void flush_batch(void)
         if (++since >= 8) { since = 0; ID3D11DeviceContext_Flush(ctx); }
     }
     {
-        ID3D11ShaderResourceView *ns[2] = { NULL, NULL };
-        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 2, ns);
+        ID3D11ShaderResourceView *ns[3] = { NULL, NULL, NULL };
+        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 3, ns);
         ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
     }
 }
@@ -677,10 +684,12 @@ static unsigned last_epoch = ~0u;   /* resolve's cache: the previous state, reso
 
 /* The GS state as the fast renderer's batch state: 1 resolved into *out, 0 the exact path must draw it, 2 nothing
  * is drawn (depth test NEVER, scissor empty) */
+static int prog_on = 1;   /* DOTR_FAST_PROG=0: those blends go to the exact path as before */
+
 static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
 {
     bstate st;
-    int ks_mode = 0, dkey = 0, direct = 0, fb16, need_h, i;
+    int ks_mode = 0, dkey = 0, direct = 0, fb16, need_h, i, prog = 0;
     UINT8 wmask = 15;
     ftex *t = NULL;
     static fast_state last_s;       /* the previous primitive's state, resolved into last_st in epoch last_epoch */
@@ -721,8 +730,13 @@ static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
     }
     if (s->abe) {
         if (!s->colclamp) EXACT(R_CLAMP);
-        if (!blend_split(s, &ks_mode, &dkey, &direct)) EXACT(R_BLEND);
-        if (s->pabe && !(direct || ((dkey & 3) >= 2 && (dkey >> 2) == 0))) EXACT(R_PABE);
+        if (!blend_split(s, &ks_mode, &dkey, &direct)) {
+            if (!prog_on) EXACT(R_BLEND);
+            prog = 1;   /* the shader blends, from a copy of the target */
+        } else if (s->pabe && !(direct || ((dkey & 3) >= 2 && (dkey >> 2) == 0))) {
+            if (!prog_on) EXACT(R_PABE);
+            prog = 1;
+        }
     }
     /* the targets: as high as the scissor reaches */
     need_h = s->scy1 + 1;
@@ -795,6 +809,13 @@ static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
     st.blend = (s->abe && !direct) ? (dkey | 16) : 0;
     st.blend |= wmask << 5;
     st.wmask = wmask;
+    if (prog) {   /* no hardware blend: the shader writes the blended value */
+        st.prog = 1;
+        st.blend = wmask << 5;
+        st.cb.flags = (st.cb.flags & ~(F_DIRECT | F_DITHER_SRC | F_REVSUB)) | F_PROG;
+        st.cb.prog = (u32)(s->a | s->b << 2 | s->c << 4 | s->d << 6) | (s->fpsm == PSMCT24 ? 256u : 0u);
+        st.cb.ks_mode = 0; st.cb.dfactor = 0; st.cb.bop = 0; st.cb.pabe_one = 0;
+    }
     {   /* GS scissor (inclusive) as a rectangle, within the target */
         int x1 = s->scx1 + 1, y1 = s->scy1 + 1;
         if (x1 > st.ct->w) x1 = st.ct->w;
@@ -831,6 +852,34 @@ static void stale_fix(const bstate *st, int x0_, int y0_, int x1_, int y1_)
     }
 }
 
+/* F_PROG: what the queued draws made of the target, copied under the box x0..x1, y0..y1 (pixels, inclusive) for the
+ * shader to blend with; 0 when no copy can be made (the caller sends the primitive to the exact path) */
+static int prog_copy(ftarget *t, int x0, int y0, int x1, int y1)
+{
+    D3D11_BOX b;
+    if (!t->copy) {
+        D3D11_TEXTURE2D_DESC d;
+        ID3D11Texture2D_GetDesc(t->tex, &d);
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE; d.CPUAccessFlags = 0; d.MiscFlags = 0; d.Usage = D3D11_USAGE_DEFAULT;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &t->copy))) return 0;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)t->copy, NULL, &t->copy_srv))) {
+            RELEASE(t->copy, ID3D11Texture2D);
+            return 0;
+        }
+    }
+    flush_batch();   /* the copy holds everything drawn before */
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= t->w) x1 = t->w - 1;
+    if (y1 >= t->h) y1 = t->h - 1;
+    if (x1 < x0 || y1 < y0) return 1;
+    b.left = (UINT)x0; b.top = (UINT)y0; b.right = (UINT)x1 + 1; b.bottom = (UINT)y1 + 1; b.front = 0; b.back = 1;
+    ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)t->copy, 0, (UINT)x0, (UINT)y0, 0,
+                                              (ID3D11Resource *)t->tex, 0, &b);
+    n_prog++;
+    return 1;
+}
+
 int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_prim *gp, u32 tlo, u32 thi)
 {
     bstate st;
@@ -848,6 +897,17 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
             if (v[k].y > mxy) mxy = v[k].y;
         }
         stale_fix(&st, mnx >> 4, mny >> 4, (mxx + 15) >> 4, (mxy + 15) >> 4);
+    }
+    if (st.prog) {   /* its own draw, over a copy of the target under its box */
+        int k, nv = type == 6 ? 2 : 3;
+        s32 mnx = v[0].x, mxx = v[0].x, mny = v[0].y, mxy = v[0].y;
+        for (k = 1; k < nv; k++) {
+            if (v[k].x < mnx) mnx = v[k].x;
+            if (v[k].x > mxx) mxx = v[k].x;
+            if (v[k].y < mny) mny = v[k].y;
+            if (v[k].y > mxy) mxy = v[k].y;
+        }
+        if (!prog_copy(st.ct, mnx >> 4, mny >> 4, (mxx + 15) >> 4, (mxy + 15) >> 4)) return 0;
     }
     if (nvq && (nvq + 6 > VB_VERTS || memcmp(&st, &cur, sizeof st) != 0)) {
         flush_batch();
@@ -897,6 +957,7 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
         if (st.zt && (st.depth & 4)) target_mark(st.zt, x0, y0, x1, y1);
     }
     n_fast++;
+    if (st.prog) flush_batch();   /* the next one blends over this one's result */
     return 1;
 }
 
@@ -924,6 +985,7 @@ int gs_fast_pix_begin(const fast_state *s, u32 tlo, u32 thi, int bx0, int by0, i
     rr = resolve(s, tlo, thi, &st);
     if (rr != 1) return rr == 2;
     stale_fix(&st, bx0, by0, bx1, by1);
+    if (st.prog && (prog_on == 2 || !prog_copy(st.ct, bx0, by0, bx1, by1))) return 0;   /* a line's pixels do not overlap: one copy */
     st.pts = 1;
     if (nvq && memcmp(&st, &cur, sizeof st) != 0) flush_batch();
     cur = st;
@@ -971,6 +1033,7 @@ void gs_fast_pix_end(void)
         if (px_st.zt && (px_st.depth & 4)) target_mark(px_st.zt, x0, y0, x1, y1);
     }
     n_fast += px_n;
+    if (px_st.prog) flush_batch();
 }
 
 /* ---- GS memory used by others ---------------------------------------------------------------------------------- */
@@ -1064,6 +1127,10 @@ int gs_fast_init(void)
         { "SPRITE", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 44, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "SPRITE", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 60, D3D11_INPUT_PER_VERTEX_DATA, 0 },
     };
+    {
+        const char *e = getenv("DOTR_FAST_PROG");
+        prog_on = e ? atoi(e) : 1;   /* (2: not for the pixels of lines and points) */
+    }
     void *d, *c, *mu, *ms, *cs;
     if (gs_fast_on) return 1;
     if (!gs_gpu_on) return 0;
@@ -1109,13 +1176,13 @@ fail:
 void gs_fast_report(char *buf, int size)
 {
     int i, n;
-    n = snprintf(buf, (size_t)size, "fast: %llu primitives drawn in %llu draws, %llu target loads, %llu write-backs, %llu texture decodes; exact path:",
-                 n_fast, n_draws, n_load, n_store, n_tex);
+    n = snprintf(buf, (size_t)size, "fast: %llu primitives drawn in %llu draws, %llu target loads, %llu write-backs, %llu texture decodes, %llu blend copies; exact path:",
+                 n_fast, n_draws, n_load, n_store, n_tex, n_prog);
     for (i = 0; i < R_N && n < size; i++) if (n_exact[i]) n += snprintf(buf + n, (size_t)(size - n), " %s %llu", r_name[i], n_exact[i]);
     if (trace_lvl >= 2 && n < size)
         n += snprintf(buf + n, (size_t)(size - n), "; GPU ms: draws %.2f, target loads %.2f, write-backs %.2f, texture decodes %.2f",
                       op_ms[0], op_ms[1], op_ms[2], op_ms[3]);
     memset(op_ms, 0, sizeof op_ms);
-    n_fast = n_draws = n_load = n_store = n_tex = 0;
+    n_fast = n_draws = n_load = n_store = n_tex = n_prog = 0;
     memset(n_exact, 0, sizeof n_exact);
 }
