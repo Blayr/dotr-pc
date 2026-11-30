@@ -18,8 +18,11 @@ cbuffer convc : register(b0)
 RWByteAddressBuffer memw : register(u0);
 ByteAddressBuffer memr : register(t0);
 StructuredBuffer<uint> cluts : register(t1);
-RWTexture2D<uint4> surf_w : register(u1);
-Texture2D<uint4> surf_r : register(t2);
+RWTexture2D<uint4> tex_w : register(u1);    // a decoded texture (R8G8B8A8_UINT)
+RWTexture2D<float4> rt_w : register(u2);    // a colour target (R16G16B16A16_UNORM: (c + KLO) / KDEN, alpha / 255)
+#define KLO 16.0f
+#define KDEN 271.0f
+Texture2D<float4> rt_r : register(t2);
 Texture2D<float> depth_r : register(t3);
 
 bool is16(uint p) { return p == PSMCT16 || p == PSMCT16S || p == PSMZ16 || p == PSMZ16S; }
@@ -41,7 +44,7 @@ void cs_load(uint3 id : SV_DispatchThreadID)
     v = mem_get(psm, x, y);
     if (is16(psm)) c = uint4((v & 0x1F) << 3, ((v >> 5) & 0x1F) << 3, ((v >> 10) & 0x1F) << 3, (v & 0x8000) ? 0x80 : 0);
     else c = uint4(v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, psm == PSMCT24 ? 0x80 : v >> 24);
-    surf_w[uint2(x, y)] = c;
+    rt_w[uint2(x, y)] = float4(((float3)c.rgb + KLO) / KDEN, (float)c.a / 255.0f);
 }
 
 void mem_put(uint p, uint x, uint y, uint v)
@@ -57,14 +60,20 @@ void mem_put(uint p, uint x, uint y, uint v)
 void cs_store(uint3 id : SV_DispatchThreadID)
 {
     uint x = id.x, y = id.y;
-    uint4 c;
+    float4 c;
+    uint a;
     if (x >= w || y >= h) return;
-    c = surf_r.Load(int3(x, y, 0));
-    if (is16(psm)) {   // rounded: blended values carry the GS's truncation as a -3.5 bias (fast_draw.hlsl)
-        uint3 q = min((c.rgb + 4) >> 3, 31u);
-        mem_put(psm, x, y, q.r | (q.g << 5) | (q.b << 10) | ((c.a >> 7) << 15));
+    c = rt_r.Load(int3(x, y, 0));
+    c = clamp(float4(c.rgb * KDEN - KLO, c.a * 255.0f), 0.0f, 255.0f);
+    a = (uint)round(c.a);
+    if (is16(psm)) {   // blended values carry -3.5 for the GS's truncation (fast_draw.hlsl); opaque ones are multiples of 8.
+                       // + 4: the GS's values are whole numbers, so this keeps them away from the half float's error
+        uint3 q = min((uint3)floor((c.rgb + 4.0f) / 8.0f), 31u);
+        mem_put(psm, x, y, q.r | (q.g << 5) | (q.b << 10) | ((a >> 7) << 15));
+    } else {
+        uint3 q = (uint3)round(c.rgb);
+        mem_put(psm, x, y, q.r | (q.g << 8) | (q.b << 16) | (psm == PSMCT24 ? 0u : a << 24));
     }
-    else mem_put(psm, x, y, c.r | (c.g << 8) | (c.b << 16) | (psm == PSMCT24 ? 0u : c.a << 24));
 }
 
 // ---- depth buffers ----------------------------------------------------------------------------------------------
@@ -125,5 +134,5 @@ void cs_tex(uint3 id : SV_DispatchThreadID)
     case PSMT4: case PSMT4HL: case PSMT4HH: t = clut_lookup(v, true); break;
     default: t = v; break;
     }
-    surf_w[uint2(x, y)] = uint4(t & 0xFF, (t >> 8) & 0xFF, (t >> 16) & 0xFF, t >> 24);
+    tex_w[uint2(x, y)] = uint4(t & 0xFF, (t >> 8) & 0xFF, (t >> 16) & 0xFF, t >> 24);
 }

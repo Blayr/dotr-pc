@@ -17,7 +17,14 @@ cbuffer fastc : register(b0)
     int    fix;
     int    ks_mode;      // the source colour's factor: 0 none, 1 C, 2 1, 3 1 - C, 4 1 + C (the destination's is the blend state's)
     int    pabe_one;     // PABE: a pixel without alpha bit 7 is not blended; its SRC1 value (0 or 1) that makes the blend leave Cs
+    int    dfactor;      // the hardware blend's destination factor: 0 zero, 1 one, 2 SRC1 alpha, 3 1 - SRC1 alpha
+    int    bop;          // its op: 0 add, 1 source - destination, 2 destination - source
 };
+
+// Colour targets hold (c + KLO) / KDEN for colour values c (0-255): R16G16B16A16_UNORM clamps exactly at 255 as the
+// GS does, and keeps values down to -KLO (the blend's truncation bias below). fast_conv.hlsl converts the same way.
+#define KLO 16.0f
+#define KDEN 271.0f
 
 #define F_TME   1u
 #define F_FST   2u
@@ -31,7 +38,8 @@ cbuffer fastc : register(b0)
 #define F_DTHE  512u
 #define F_PABE  1024u
 #define F_DIRECT 2048u   // blending done here (the destination's factor is 0): no hardware blend
-#define F_DITHER_SRC 4096u   // hardware blend with an adding op: dither on the source part
+#define F_DITHER_SRC 4096u   // hardware blend: dither and the truncation's bias on the source part
+#define F_REVSUB 8192u       // ... whose op is destination - source
 
 Texture2D<uint4> tex : register(t0);   // the decoded texture (R8G8B8A8_UINT), 2^tw x 2^th
 
@@ -181,12 +189,18 @@ POut ps_main(VOut i)
         r &= 0xF8; g &= 0xF8; b &= 0xF8;
     } else if ((flags & (F_FB16 | F_ABE)) == (F_FB16 | F_ABE) && (flags & F_DITHER_SRC)) {
         // The GS dithers each blended value and keeps 5 bits of it, and the next layer blends with that. The hardware
-        // adds source and destination parts into 8 bits, so the dither goes into the source part, with -3.5 for what
-        // the truncation takes on average (the write-back to GS memory rounds instead of truncating).
+        // adds source and destination parts, so the dither goes into the source part, with -3.5 for what the
+        // truncation takes on average; the write-back rounds (fast_conv). One layer over opaque pixels comes out as
+        // the GS's; deep stacks drift a little (the intro's ~76 cloud layers: 1-2% darker; -3 would fix them and put
+        // every eighth pixel of a single overlay one step too bright).
         bias = ((flags & F_DTHE) ? (float)dimx(x, y) : 0.0f) - 3.5f;
+        if (flags & F_REVSUB) bias = -bias;   // destination - source: the source part takes it negated
     }
     if (flags & F_FBA) a |= 0x80;
-    o.c0 = float4(clamp((float)r + bias, 0.0f, 255.0f), clamp((float)g + bias, 0.0f, 255.0f), clamp((float)b + bias, 0.0f, 255.0f),
-                  (float)(a & 0xFF)) / 255.0f;
+    {   // the source part in the target's offset scale: the destination's offset times its factor is taken off again
+        float f = dfactor == 0 ? 0.0f : dfactor == 1 ? 1.0f : dfactor == 2 ? o.c1.a : 1.0f - o.c1.a;
+        float k = bop == 0 ? KLO * (1.0f - f) : bop == 1 ? KLO * (1.0f + f) : -KLO * (1.0f - f);
+        o.c0 = float4(((float3(r, g, b) + bias) + k) / KDEN, (float)(a & 0xFF) / 255.0f);
+    }
     return o;
 }

@@ -1,6 +1,6 @@
 /* fast.c - renderer=fast: GS primitives through the GPU's own pipeline (see fast.h).
  *
- * Render targets: a GS frame buffer (FBP, FBW, PSM) is an R8G8B8A8 texture, a z buffer (ZBP, FBW, ZPSM) a D32_FLOAT
+ * Render targets: a GS frame buffer (FBP, FBW, PSM) is an R16G16B16A16_UNORM texture ((c + 16) / 271), a z buffer (ZBP, FBW, ZPSM) a D32_FLOAT
  * depth buffer (z / 2^24, or / 2^32 for Z32), as wide as the buffer and as high as the scissors drawn with have
  * reached. Each covers a range of GS memory blocks. It is loaded from GS memory before it is first drawn into
  * (again) and written back when anything else reads those blocks; anything else writing them makes it reload.
@@ -101,8 +101,8 @@ typedef struct fcb {   /* fast_draw.hlsl's fastc */
     u32 flags;
     s32 tfx, tw, th, wms, wmt, minu, maxu, minv, maxv, atst, aref;
     u32 fogcol, dimx_lo, dimx_hi;
-    s32 blend_c, fix, ks_mode, pabe_one;
-    u32 pad[3];
+    s32 blend_c, fix, ks_mode, pabe_one, dfactor, bop;
+    u32 pad[1];
 } fcb;
 
 #define F_TME 1u
@@ -118,6 +118,7 @@ typedef struct fcb {   /* fast_draw.hlsl's fastc */
 #define F_PABE 1024u
 #define F_DIRECT 2048u
 #define F_DITHER_SRC 4096u
+#define F_REVSUB 8192u
 
 typedef struct bstate {
     ftarget *ct, *zt;
@@ -166,9 +167,9 @@ static u32 zmax_of(u32 zpsm) { return zpsm == PSMZ32 ? 0xFFFFFFFFu : zpsm == PSM
 
 static void unbind_all(void)
 {
-    ID3D11UnorderedAccessView *nu[2] = { NULL, NULL };
+    ID3D11UnorderedAccessView *nu[3] = { NULL, NULL, NULL };
     ID3D11ShaderResourceView *ns[4] = { NULL, NULL, NULL, NULL };
-    ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 2, nu, NULL);
+    ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 3, nu, NULL);
     ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 4, ns);
     ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 4, ns);
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
@@ -211,7 +212,7 @@ static void target_load(ftarget *t)
         ID3D11DeviceContext_CSSetShader(ctx, cs_load, NULL, 0);
         ID3D11DeviceContext_CSSetConstantBuffers(ctx, 0, 1, &cb_conv);
         ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 1, &mem_srv);
-        ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 1, 1, &t->uav, NULL);
+        ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 2, 1, &t->uav, NULL);
         ID3D11DeviceContext_Dispatch(ctx, (UINT)(t->w + 7) / 8, (UINT)(t->h + 7) / 8, 1);
     } else {
         D3D11_VIEWPORT vp = { 0, 0, (float)t->w, (float)t->h, 0, 1 };
@@ -255,12 +256,14 @@ static int target_alloc(ftarget *t)
         D3D11_RENDER_TARGET_VIEW_DESC r;
         D3D11_UNORDERED_ACCESS_VIEW_DESC u;
         D3D11_SHADER_RESOURCE_VIEW_DESC s;
-        d.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        /* 16-bit UNORM holding (c + 16) / 271: clamps at 255 as the GS does, with room below 0 for the blend's
+         * truncation bias (fast_draw.hlsl) */
+        d.Format = DXGI_FORMAT_R16G16B16A16_UNORM;
         d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
         if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &t->tex))) return 0;
-        memset(&r, 0, sizeof r); r.Format = DXGI_FORMAT_R8G8B8A8_UNORM; r.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-        memset(&u, 0, sizeof u); u.Format = DXGI_FORMAT_R8G8B8A8_UINT; u.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-        memset(&s, 0, sizeof s); s.Format = DXGI_FORMAT_R8G8B8A8_UINT; s.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        memset(&r, 0, sizeof r); r.Format = DXGI_FORMAT_R16G16B16A16_UNORM; r.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        memset(&u, 0, sizeof u); u.Format = DXGI_FORMAT_R16G16B16A16_UNORM; u.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+        memset(&s, 0, sizeof s); s.Format = DXGI_FORMAT_R16G16B16A16_UNORM; s.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         s.Texture2D.MipLevels = 1;
         if (FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)t->tex, &r, &t->rtv)) ||
             FAILED(ID3D11Device_CreateUnorderedAccessView(dev, (ID3D11Resource *)t->tex, &u, &t->uav)) ||
@@ -491,6 +494,15 @@ static void flush_batch(void)
         ID3D11DeviceContext_Draw(ctx, (UINT)nvq, (UINT)vb_pos);
         gs_gpu_tq_end(q);
     }
+    {   /* DOTR_FAST_TRACE=1: one line per draw (state, size) */
+        static int trace = -1;
+        if (trace < 0) trace = getenv("DOTR_FAST_TRACE") != NULL;
+        if (trace)
+            hw_log(2, "fast draw: %d verts, target %u/%u psm %02x %dx%d%s, flags %04x tfx %d ks %d blend %03x depth %d tex %s",
+                   nvq, cur.ct ? cur.ct->bp : 0, cur.ct ? cur.ct->bw : 0, cur.ct ? cur.ct->psm : 0, cur.ct ? cur.ct->w : 0,
+                   cur.ct ? cur.ct->h : 0, cur.zt ? " +z" : "", cur.cb.flags, cur.cb.tfx, cur.cb.ks_mode, cur.blend, cur.depth,
+                   cur.t ? "yes" : "no");
+    }
     vb_pos += nvq;
     nvq = 0;
     n_draws++;
@@ -618,7 +630,7 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
                   ((s->ate && s->atst != 1) ? F_ATE : 0) | (s->abe ? F_ABE : 0) | (s->tcc ? F_TCC : 0) |
                   (s->mmag ? F_LIN : 0) | (s->fba ? F_FBA : 0) | (fb16 ? F_FB16 : 0) | (s->dthe ? F_DTHE : 0) |
                   ((s->abe && s->pabe) ? F_PABE : 0) | (direct ? F_DIRECT : 0) |
-                  ((s->abe && !direct && (dkey >> 2) == 0) ? F_DITHER_SRC : 0);
+                  ((s->abe && !direct) ? F_DITHER_SRC : 0) | ((s->abe && !direct && (dkey >> 2) == 2) ? F_REVSUB : 0);
     st.cb.tfx = (s32)s->tfx; st.cb.tw = (s32)s->tw; st.cb.th = (s32)s->th; st.cb.wms = s->wms; st.cb.wmt = s->wmt;
     st.cb.minu = s->minu; st.cb.maxu = s->maxu; st.cb.minv = s->minv; st.cb.maxv = s->maxv;
     st.cb.atst = s->atst; st.cb.aref = s->aref;
@@ -626,6 +638,8 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
     st.cb.dimx_lo = s->dimx_lo; st.cb.dimx_hi = s->dimx_hi;
     st.cb.blend_c = s->c; st.cb.fix = s->fix; st.cb.ks_mode = ks_mode;
     st.cb.pabe_one = (dkey & 3) == 3;
+    st.cb.dfactor = (s->abe && !direct) ? (dkey & 3) : 0;   /* the hardware blend (none: as a factor of 0) */
+    st.cb.bop = (s->abe && !direct) ? (dkey >> 2) : 0;
     if (!s->tme) { st.cb.tfx = 0; st.cb.tw = st.cb.th = 0; st.cb.wms = st.cb.wmt = 0; st.cb.minu = st.cb.maxu = st.cb.minv = st.cb.maxv = 0; }
     st.blend = (s->abe && !direct) ? (dkey | 16) : 0;
     st.blend |= wmask << 5;
