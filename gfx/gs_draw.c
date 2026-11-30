@@ -1259,6 +1259,27 @@ static int reads_beyond_texture(const draw_env *e)
     return x1 >= (1u << e->tw) || y1 >= (1u << e->th);
 }
 
+/* renderer=fast: a point's or line's pixels, walked as draw_line / draw_point walk them, each a 1x1 sprite whose
+ * texture coordinate is the pixel's own (sprite set-up: start there, no step). fast_px_state: -1 not asked yet,
+ * 0 the fast renderer cannot draw this state (the exact path draws the whole primitive), 1 drawn. */
+static fast_state fast_px_fs;
+static u32 fast_px_tlo, fast_px_thi;
+static int fast_px_state;
+static void fast_pixel(draw_env *e, int x, int y, const pix_in *px)
+{
+    gs_vertex q[2];
+    gpu_prim gp;
+    (void)e;
+    if (fast_px_state == 0) return;
+    memset(q, 0, sizeof q);
+    q[0].x = x * 16; q[0].y = y * 16; q[1].x = (x + 1) * 16; q[1].y = (y + 1) * 16;
+    q[1].r = (u8)px->r; q[1].g = (u8)px->g; q[1].b = (u8)px->b; q[1].a = (u8)px->a; q[1].z = px->z; q[1].f = (u8)px->f;
+    q[0].q = q[1].q = 1.0f;
+    memset(&gp, 0, sizeof gp);
+    gp.spx0 = x; gp.stx0 = px->u * 16.0f; gp.sdu = 0.0f; gp.sy0 = gp.sy1 = 0; gp.st0 = gp.st1 = px->v * 16.0f;
+    fast_px_state = gs_fast_prim(&fast_px_fs, q, 6, &gp, fast_px_tlo, fast_px_thi) ? 1 : 0;
+}
+
 /* renderer=fast (gpu/fast.c): the state it needs */
 static void fast_state_of(const draw_env *e, fast_state *f)
 {
@@ -1289,12 +1310,9 @@ static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
 {
     gpu_prim p;
     u32 wlo[2], whi[2], tlo = 1, thi = 0;
-    int nw = 0, i;
-    int r = gpu_prim_of(e, v, type, &p);
-    if (r < 0) return;
+    int nw = 0, i, r;
     if (e->tme) {
         u32 x0, x1, y0, y1;
-        p.clut_slot = gs_gpu_clut_slot();
         /* the texels it can reach: the region modes go beyond the texture's size (wrap()), into GS memory the GPU
          * must see as it is now (an effect in the monster battles clamps V to 896..1023 of a 256-high texture) */
         texel_reach(e->wms, 1u << e->tw, (u32)e->minu, (u32)e->maxu, &x0, &x1);
@@ -1308,11 +1326,29 @@ static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
         }
     }
     if (gs_fast_on && type >= 3 && type <= 6) {   /* renderer=fast: the GPU's own pipeline when it can */
-        fast_state fs;
+        static fast_state fs;   /* static: no 200-byte clear per primitive */
         fast_state_of(e, &fs);
-        if (gs_fast_prim(&fs, v, (int)type, &p, tlo, thi)) return;
+        if (type == 6) {        /* sprites: sprite_rows' set-up gives the shader their exact texture coordinates */
+            if (gpu_prim_of(e, v, type, &p) < 0) return;
+            if (gs_fast_prim(&fs, v, (int)type, &p, tlo, thi)) return;
+        } else if (gs_fast_prim(&fs, v, (int)type, NULL, tlo, thi)) return;   /* triangles: no exact set-up needed */
     }
+    r = gpu_prim_of(e, v, type, &p);
+    if (r < 0) return;
+    if (e->tme) p.clut_slot = gs_gpu_clut_slot();
     prim_ranges(e, v, nv, 0, wlo, whi, &nw);
+    if (r == 2 && gs_fast_on && !(e->aa1 && e->abe) && !e->mxl) {   /* renderer=fast: its pixels as 1x1 sprites */
+        draw_env le = *e;
+        unsigned int csr = _mm_getcsr();
+        fast_state_of(e, &fast_px_fs);
+        fast_px_tlo = tlo; fast_px_thi = thi; fast_px_state = -1;
+        _mm_setcsr(0x1F80u | (csr & 0x3Fu));
+        pix_sink = fast_pixel;
+        if (type == 0) draw_point(&le, &v[0], 0, 0); else draw_line(&le, &v[0], &v[1], 0, 0);
+        pix_sink = NULL;
+        _mm_setcsr(csr);
+        if (fast_px_state != 0) return;   /* drawn (or no pixel at all); 0: the exact path below draws it */
+    }
     if (r == 2) {   /* the CPU walks the line as draw_line does; the GPU gets its pixels in order */
         draw_env le = *e;
         gpu_pix_tmpl = p; gpu_pix_tlo = tlo; gpu_pix_thi = thi; gpu_pix_nw = nw;

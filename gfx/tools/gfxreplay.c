@@ -113,7 +113,7 @@ int main(int argc, char **argv)
         extern u64 vu1_total_pairs, vu1_total_runs;
         u64 p0 = vu1_total_pairs, r0 = vu1_total_runs;
         double v0 = gfx_t_vu1, g0 = gfx_t_gif, gv0 = gfx_t_gif_in_vu1;
-        double gd0 = 0, go0 = 0, gd1, go1, gbest = 1e9;   /* DOTR_GPU_STATS=2: the GPU's own time per frame */
+        double gd0 = 0, go0 = 0, gd1, go1, gbest = 1e9, gbest_d = 0;   /* DOTR_GPU_STATS=2: the GPU's own time per frame */
         if (gs_gpu_only) { gs_gpu_finish(); gs_gpu_gpu_ms(&gd0, &go0); }
         QueryPerformanceFrequency(&f);
         prof_start();
@@ -126,7 +126,7 @@ int main(int argc, char **argv)
             QueryPerformanceCounter(&t1);
             if (gs_gpu_only) {
                 gs_gpu_gpu_ms(&gd1, &go1);
-                if (gd1 + go1 - gd0 - go0 < gbest) gbest = gd1 + go1 - gd0 - go0;
+                if (gd1 + go1 - gd0 - go0 < gbest) { gbest = gd1 + go1 - gd0 - go0; gbest_d = gd1 - gd0; }
                 gd0 = gd1; go0 = go1;
             }
             QueryThreadCycleTime(GetCurrentThread(), &c1);
@@ -139,7 +139,7 @@ int main(int argc, char **argv)
         if (loops > 0) printf("%d replays: best %.2f ms, average %.2f ms per frame; main thread best %.1f Mcycles\n",
                               loops, best, sum / loops, (double)cbest / 1e6);
         if (loops > 0 && gs_gpu_only && gbest < 1e9 && gbest > 0)
-            printf("GPU time (timestamps, DOTR_GPU_STATS=2): best %.2f ms per frame\n", gbest);
+            printf("GPU time (timestamps, DOTR_GPU_STATS=2): best %.2f ms per frame (draws %.2f, other %.2f)\n", gbest, gbest_d, gbest - gbest_d);
         if (loops > 0) printf("stages per frame: VU1 programs %.2f ms (without their GIF work), GIF/GS %.2f ms (%.2f of it from VU1)\n",
                               (gfx_t_vu1 - v0 - (gfx_t_gif_in_vu1 - gv0)) / loops, (gfx_t_gif - g0) / loops,
                               (gfx_t_gif_in_vu1 - gv0) / loops);

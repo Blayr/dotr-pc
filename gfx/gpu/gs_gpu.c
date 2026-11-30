@@ -778,6 +778,26 @@ void gs_gpu_copy(u32 sbp, u32 sbw, u32 spsm, u32 ssax, u32 ssay, u32 dbp, u32 db
 
 #define BITS(v, lo, n) ((u32)(((v) >> (lo)) & ((1ull << (n)) - 1)))
 
+/* renderer=fast: write back only the targets over the frame buffers the TV shows (each picture; every dirty target
+ * was written back before, more of them the longer a duel went on, and the textures over them decoded again) */
+static void fast_sync_display(void)
+{
+    int i;
+    if (!gs_fast_on) return;
+    for (i = 0; i < 2; i++) {
+        u64 fb = gs.dispfb[i], d = gs.display[i];
+        u32 fbp = BITS(fb, 0, 9) * 32, fbw = BITS(fb, 9, 6), psm = BITS(fb, 15, 5), dbx = BITS(fb, 32, 11), dby = BITS(fb, 43, 11);
+        u32 magh = BITS(d, 23, 4) + 1, magv = BITS(d, 27, 2) + 1, dw = BITS(d, 32, 12) + 1, dh = BITS(d, 44, 11) + 1;
+        u32 w = dw / magh, h = dh / magv * 2, lo, hi;   /* twice the rows: frame mode and field offsets stay inside */
+        if (!((gs.pmode >> i) & 1) || !fbw) continue;
+        if (w < 1) w = 1;
+        if (dbx + w > 2048) w = 2048 - dbx;
+        if (dby + h > 2048) h = 2048 - dby;
+        gs_rect_blocks(psm, fbp, fbw, dbx, dby, dbx + w - 1, dby + h - 1, &lo, &hi);
+        gs_fast_mem_read(lo, hi);
+    }
+}
+
 void *gs_gpu_d3d_device(void) { return gs_gpu_on ? (void *)dev : NULL; }
 
 /* the constants readout.hlsl takes, from the PCRTC registers (as gs_display.c's circ_get) */
@@ -802,7 +822,7 @@ void *gs_gpu_picture(int w, int h)
             return NULL;
         }
     }
-    gs_fast_mem_read(0, 16383);   /* the targets the TV shows */
+    fast_sync_display();   /* the targets the TV shows */
     gs_gpu_flush();
     pcrtc_constants(&k, w, h);
     set_constants(&k, sizeof k);
@@ -868,7 +888,7 @@ void gs_gpu_readout(u32 *rgba, int w, int h)
     struct { struct circ c[2]; s32 ref1, fieldm, mmod, slbg, alp, w, h; u32 bg; } k;
     int i;
     if (!gs_gpu_on || w <= 0 || h <= 0 || w * h > PIC_MAX) return;
-    gs_fast_mem_read(0, 16383);
+    fast_sync_display();
     gs_gpu_flush();
     {
     ST_BEGIN;

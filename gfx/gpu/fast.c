@@ -144,6 +144,45 @@ static ID3D11DepthStencilState *dss[8];
 
 static void flush_batch(void);
 
+/* bumped whenever a target or texture changes (written back, freed, loaded, decoded, dropped): gs_fast_prim reuses
+ * the previous primitive's resolved state only within one epoch */
+static unsigned fast_epoch;
+static const char *why = "?";   /* DOTR_FAST_TRACE: what made the next write-back / load */
+#define TRACE_ON (trace_lvl > 0)
+
+/* DOTR_FAST_TRACE=2: GPU time of single operations (each waited for: slow), summed per kind for gs_fast_report */
+static int trace_lvl = -1;
+static double op_ms[4];   /* 0 draws, 1 target loads, 2 write-backs, 3 texture decodes */
+static ID3D11Query *op_q[3];
+static void op_begin(void)
+{
+    if (trace_lvl < 0) trace_lvl = getenv("DOTR_FAST_TRACE") ? atoi(getenv("DOTR_FAST_TRACE")) : 0;
+    if (trace_lvl < 2) return;
+    if (!op_q[0]) {
+        D3D11_QUERY_DESC qd = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+        ID3D11Device_CreateQuery(dev, &qd, &op_q[0]);
+        qd.Query = D3D11_QUERY_TIMESTAMP;
+        ID3D11Device_CreateQuery(dev, &qd, &op_q[1]); ID3D11Device_CreateQuery(dev, &qd, &op_q[2]);
+    }
+    ID3D11DeviceContext_Begin(ctx, (ID3D11Asynchronous *)op_q[0]);
+    ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)op_q[1]);
+}
+static double op_end(int kind)
+{
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dd;
+    UINT64 a = 0, b = 0;
+    double ms = 0;
+    if (trace_lvl < 2) return 0;
+    ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)op_q[2]);
+    ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)op_q[0]);
+    while (ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)op_q[0], &dd, sizeof dd, 0) == S_FALSE) ;
+    ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)op_q[1], &a, sizeof a, 0);
+    ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)op_q[2], &b, sizeof b, 0);
+    if (dd.Frequency && !dd.Disjoint && b >= a) ms = (double)(b - a) * 1000.0 / (double)dd.Frequency;
+    op_ms[kind] += ms;
+    return ms;
+}
+
 static u32 rd_blocks(u32 psm, u32 bp, u32 bw, int w, int h, u32 *lo, u32 *hi)
 {
     gs_rect_blocks(psm, bp, bw, 0, 0, (u32)w - 1, (u32)h - 1, lo, hi);
@@ -188,12 +227,16 @@ static void target_store(ftarget *t)
     ID3D11DeviceContext_CSSetShaderResources(ctx, t->depth ? 3 : 2, 1, &t->srv);
     {
         int q = gs_gpu_tq_begin(3);
+        op_begin();
         ID3D11DeviceContext_Dispatch(ctx, (UINT)(t->w + 7) / 8, (UINT)(t->h + 7) / 8, 1);
+        op_end(2);
         gs_gpu_tq_end(q);
     }
     unbind_all();
     t->dirty = 0;
     n_store++;
+    if (TRACE_ON) hw_log(2, "fast: write-back %s target %u/%u psm %02x %dx%d (blocks %u-%u): %s", t->depth ? "z" : "colour", t->bp, t->bw, t->psm, t->w, t->h, t->lo, t->hi, why);
+    fast_epoch++;
     gs_gpu_note_mem_write(t->lo, t->hi);
     {   /* textures decoded from those blocks are older now */
         int i;
@@ -213,7 +256,13 @@ static void target_load(ftarget *t)
         ID3D11DeviceContext_CSSetConstantBuffers(ctx, 0, 1, &cb_conv);
         ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 1, &mem_srv);
         ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 2, 1, &t->uav, NULL);
-        ID3D11DeviceContext_Dispatch(ctx, (UINT)(t->w + 7) / 8, (UINT)(t->h + 7) / 8, 1);
+        {
+            int q = gs_gpu_tq_begin(3);
+            op_begin();
+            ID3D11DeviceContext_Dispatch(ctx, (UINT)(t->w + 7) / 8, (UINT)(t->h + 7) / 8, 1);
+            op_end(1);
+            gs_gpu_tq_end(q);
+        }
     } else {
         D3D11_VIEWPORT vp = { 0, 0, (float)t->w, (float)t->h, 0, 1 };
         ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, t->dsv);
@@ -230,15 +279,20 @@ static void target_load(ftarget *t)
         ID3D11DeviceContext_PSSetShader(ctx, ps_zload, NULL, 0);
         ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &cb_conv);
         ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &mem_srv);
+        op_begin();
         ID3D11DeviceContext_Draw(ctx, 3, 0);
+        op_end(1);
     }
     unbind_all();
     t->valid = 1;
     n_load++;
+    if (TRACE_ON) hw_log(2, "fast: load %s target %u/%u psm %02x %dx%d", t->depth ? "z" : "colour", t->bp, t->bw, t->psm, t->w, t->h);
+    fast_epoch++;
 }
 
 static void target_free(ftarget *t)
 {
+    fast_epoch++;
     if (nvq && (cur.ct == t || cur.zt == t)) flush_batch();   /* the queued draws use it */
     RELEASE(t->rtv, ID3D11RenderTargetView); RELEASE(t->dsv, ID3D11DepthStencilView);
     RELEASE(t->uav, ID3D11UnorderedAccessView); RELEASE(t->srv, ID3D11ShaderResourceView);
@@ -287,6 +341,7 @@ static int target_alloc(ftarget *t)
 static void evict_overlaps(u32 lo, u32 hi, const ftarget *keep)
 {
     int i;
+    why = "another view of its memory drawn into";
     for (i = 0; i < NT; i++) {
         ftarget *t = &tg[i];
         if (!t->used || t == keep || t->hi < lo || t->lo > hi) continue;
@@ -306,6 +361,7 @@ static ftarget *target_get(int depth, u32 bp, u32 bw, u32 psm, int h)
     for (i = 0; i < NT; i++)
         if (tg[i].used && tg[i].depth == depth && tg[i].bp == bp && tg[i].bw == bw && tg[i].psm == psm) { t = &tg[i]; break; }
     if (t && t->h < h) {   /* taller than it was: written back, made again */
+        why = "grown taller";
         target_store(t);
         target_free(t);
         t = NULL;
@@ -386,6 +442,7 @@ static ftex *texture_get(const fast_state *s, u32 tlo, u32 thi)
     t->cpsm = cpsm; t->csa = csa; t->clut = clut; t->ta0 = ta0; t->ta1 = ta1; t->aem = aem; t->lo = tlo; t->hi = thi;
     t->lru = ++lru_clock;
     n_tex++;
+    fast_epoch++;
     {
         struct { u32 bp, bw, psm, w, h, zmax, cpsm, csa, clut_slot, ta0, ta1, aem; float zscale, p0, p1, p2; } k;
         D3D11_MAPPED_SUBRESOURCE m;
@@ -404,7 +461,13 @@ static ftex *texture_get(const fast_state *s, u32 tlo, u32 thi)
             ID3D11DeviceContext_CSSetConstantBuffers(ctx, 0, 1, &cb_conv);
             ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 2, sv);
             ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 1, 1, &t->uav, NULL);
-            ID3D11DeviceContext_Dispatch(ctx, (UINT)(w + 7) / 8, (UINT)(h + 7) / 8, 1);
+            {
+                int q = gs_gpu_tq_begin(3);
+                op_begin();
+                ID3D11DeviceContext_Dispatch(ctx, (UINT)(w + 7) / 8, (UINT)(h + 7) / 8, 1);
+                if (op_end(3) > 0.5) hw_log(2, "fast: texture decode %dx%d psm %02x at %u: %.2f ms", w, h, s->tpsm, s->tbp, op_ms[3]);
+                gs_gpu_tq_end(q);
+            }
         }
         unbind_all();
     }
@@ -489,19 +552,35 @@ static void flush_batch(void)
         ID3D11ShaderResourceView *sv = cur.t ? cur.t->srv : NULL;
         ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &sv);
     }
-    {
-        int q = gs_gpu_tq_begin(0);
-        ID3D11DeviceContext_Draw(ctx, (UINT)nvq, (UINT)vb_pos);
-        gs_gpu_tq_end(q);
-    }
-    {   /* DOTR_FAST_TRACE=1: one line per draw (state, size) */
+    {   /* DOTR_FAST_TRACE=1: one line per draw (state, size); =2 also its GPU time (waits for each draw: slow) */
         static int trace = -1;
-        if (trace < 0) trace = getenv("DOTR_FAST_TRACE") != NULL;
+        double gms = 0;
+        if (trace < 0) trace = getenv("DOTR_FAST_TRACE") ? atoi(getenv("DOTR_FAST_TRACE")) : 0;
+        static unsigned long long ps_total;
+        if (trace >= 2) {
+            D3D11_QUERY_DESC pq = { D3D11_QUERY_PIPELINE_STATISTICS, 0 };
+            ID3D11Query *ps = NULL;
+            D3D11_QUERY_DATA_PIPELINE_STATISTICS pd;
+            ID3D11Device_CreateQuery(dev, &pq, &ps);
+            ID3D11DeviceContext_Begin(ctx, (ID3D11Asynchronous *)ps);
+            op_begin();
+            ID3D11DeviceContext_Draw(ctx, (UINT)nvq, (UINT)vb_pos);
+            gms = op_end(0);
+            ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)ps);
+            while (ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)ps, &pd, sizeof pd, 0) == S_FALSE) ;
+            ps_total += pd.PSInvocations;
+            hw_log(2, "fast px: %llu pixels shaded (%llu so far)", pd.PSInvocations, ps_total);
+            ID3D11Query_Release(ps);
+        } else {
+            int q = gs_gpu_tq_begin(0);
+            ID3D11DeviceContext_Draw(ctx, (UINT)nvq, (UINT)vb_pos);
+            gs_gpu_tq_end(q);
+        }
         if (trace)
-            hw_log(2, "fast draw: %d verts, target %u/%u psm %02x %dx%d%s, flags %04x tfx %d ks %d blend %03x depth %d tex %s",
+            hw_log(2, "fast draw: %d verts, target %u/%u psm %02x %dx%d%s, flags %04x tfx %d ks %d blend %03x depth %d tex %s%s %.3f ms",
                    nvq, cur.ct ? cur.ct->bp : 0, cur.ct ? cur.ct->bw : 0, cur.ct ? cur.ct->psm : 0, cur.ct ? cur.ct->w : 0,
                    cur.ct ? cur.ct->h : 0, cur.zt ? " +z" : "", cur.cb.flags, cur.cb.tfx, cur.cb.ks_mode, cur.blend, cur.depth,
-                   cur.t ? "yes" : "no");
+                   cur.t ? "yes " : "no", cur.t ? (cur.t->tw >= 9 || cur.t->th >= 9 ? "big" : "") : "", gms);
     }
     vb_pos += nvq;
     nvq = 0;
@@ -560,7 +639,14 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
     int ks_mode = 0, dkey = 0, direct = 0, fb16, need_h, i;
     UINT8 wmask = 15;
     ftex *t = NULL;
+    static fast_state last_s;       /* the previous primitive's state, resolved into last_st in epoch last_epoch */
+    static bstate last_st;
+    static unsigned last_epoch = ~0u;
     if (!gs_fast_on) return 0;
+    if (last_epoch == fast_epoch && !memcmp(s, &last_s, sizeof *s)) {   /* the same state: no checks, no lookups */
+        st = last_st;
+        goto emit;
+    }
     /* what it cannot draw: the exact path */
     if (s->date) EXACT(R_DATE);
     if (s->scanmsk >= 2) EXACT(R_SCANMSK);
@@ -572,18 +658,23 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
     if (s->tme && ((s->wms >= 2 && (u32)(s->wms == 2 ? s->maxu : (s->minu | s->maxu)) >= (1u << s->tw)) ||
                    (s->wmt >= 2 && (u32)(s->wmt == 2 ? s->maxv : (s->minv | s->maxv)) >= (1u << s->th)))) EXACT(R_REGION);
     fb16 = s->fpsm == PSMCT16 || s->fpsm == PSMCT16S;
-    {   /* frame mask: whole channels only */
+    {   /* frame mask: whole channels only (on a 16-bit buffer: each 5-bit field and the alpha bit, as the GS takes
+         * FBMSK's bits 3-7, 11-15, 19-23 and 31 there) */
         u32 m = s->fbmsk;
         if (s->fpsm == PSMCT24) m |= 0xFF000000u;
         if (fb16) {
-            if ((m & 0x80F8F8F8u) == 0) m = 0;
-            else if ((m & 0x80F8F8F8u) == 0x80F8F8F8u) m = 0xFFFFFFFFu;
-            else EXACT(R_FBMSK);
-        }
-        for (i = 0; i < 4; i++) {
-            u32 c = (m >> (i * 8)) & 0xFF;
-            if (c == 0xFF) wmask &= (UINT8)~(1u << i);
-            else if (c != 0) EXACT(R_FBMSK);
+            static const u32 field[4] = { 0xF8u, 0xF800u, 0xF80000u, 0x80000000u };
+            for (i = 0; i < 4; i++) {
+                u32 f = m & field[i];
+                if (f == field[i]) wmask &= (UINT8)~(1u << i);
+                else if (f) EXACT(R_FBMSK);
+            }
+        } else {
+            for (i = 0; i < 4; i++) {
+                u32 c = (m >> (i * 8)) & 0xFF;
+                if (c == 0xFF) wmask &= (UINT8)~(1u << i);
+                else if (c != 0) EXACT(R_FBMSK);
+            }
         }
     }
     if (s->abe) {
@@ -651,7 +742,12 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
         st.sc.left = s->scx0; st.sc.top = s->scy0; st.sc.right = x1; st.sc.bottom = y1;
         if (st.sc.right <= st.sc.left || st.sc.bottom <= st.sc.top) return 1;   /* nothing inside */
     }
-    if (nvq && (memcmp(&st, &cur, sizeof st) != 0 || nvq + 6 > VB_VERTS)) flush_batch();
+    last_s = *s; last_st = st; last_epoch = fast_epoch;
+emit:
+    if (nvq && (nvq + 6 > VB_VERTS || memcmp(&st, &cur, sizeof st) != 0)) {
+        flush_batch();
+        if (last_epoch != fast_epoch) { last_epoch = ~0u; return gs_fast_prim(s, v, type, gp, tlo, thi); }   /* never, but safe */
+    }
     cur = st;
     {
         float zs = zscale_of(s->zpsm);
@@ -687,6 +783,7 @@ void gs_fast_mem_read(u32 lo, u32 hi)
 {
     int i;
     if (!gs_fast_on) return;
+    why = "something reads GS memory";
     for (i = 0; i < NT; i++)
         if (tg[i].used && tg[i].dirty && !(tg[i].hi < lo || tg[i].lo > hi)) target_store(&tg[i]);
 }
@@ -695,6 +792,8 @@ void gs_fast_mem_write(u32 lo, u32 hi)
 {
     int i;
     if (!gs_fast_on) return;
+    why = "something writes GS memory";
+    fast_epoch++;
     for (i = 0; i < NT; i++)
         if (tg[i].used && !(tg[i].hi < lo || tg[i].lo > hi)) {
             target_store(&tg[i]);
@@ -708,6 +807,7 @@ void gs_fast_mem_reset(void)
 {
     int i;
     if (!gs_fast_on) return;
+    fast_epoch++;
     nvq = 0;
     for (i = 0; i < NT; i++) if (tg[i].used) { tg[i].valid = 0; tg[i].dirty = 0; }
     for (i = 0; i < NX; i++) tx[i].used = 0;
@@ -804,6 +904,10 @@ void gs_fast_report(char *buf, int size)
     n = snprintf(buf, (size_t)size, "fast: %llu primitives drawn in %llu draws, %llu target loads, %llu write-backs, %llu texture decodes; exact path:",
                  n_fast, n_draws, n_load, n_store, n_tex);
     for (i = 0; i < R_N && n < size; i++) if (n_exact[i]) n += snprintf(buf + n, (size_t)(size - n), " %s %llu", r_name[i], n_exact[i]);
+    if (trace_lvl >= 2 && n < size)
+        n += snprintf(buf + n, (size_t)(size - n), "; GPU ms: draws %.2f, target loads %.2f, write-backs %.2f, texture decodes %.2f",
+                      op_ms[0], op_ms[1], op_ms[2], op_ms[3]);
+    memset(op_ms, 0, sizeof op_ms);
     n_fast = n_draws = n_load = n_store = n_tex = 0;
     memset(n_exact, 0, sizeof n_exact);
 }
