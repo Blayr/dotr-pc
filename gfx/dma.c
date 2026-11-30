@@ -24,13 +24,10 @@ void *gfx_ee_ptr(u32 addr)
 static void deliver(int channel, const u32 *w, u32 nwords)
 {
     if (!nwords) return;
-    if (channel == HW_DMA_VIF1) {
-        capture_note_stream(0, w, nwords);
-        vif1_write(w, nwords);
-    } else {
-        capture_note_stream(1, w, nwords);
-        gif_write(GIF_PATH3, (const qword *)w, nwords / 4);
-    }
+    capture_note_stream(channel == HW_DMA_VIF1 ? 0 : 1, w, nwords);
+    if (vif_thread_on) vif_thread_put(channel, w, nwords);   /* copied as the DMA reads it; run there */
+    else if (channel == HW_DMA_VIF1) vif1_write(w, nwords);
+    else gif_write(GIF_PATH3, (const qword *)w, nwords / 4);
 }
 
 static void deliver_mem(int channel, u32 addr, u32 qwc)
@@ -123,10 +120,10 @@ int gfx_dma_kick(const hw_dma_kick *k)
     switch (k->channel) {
     case HW_DMA_VIF1: case HW_DMA_GIF:
         /* the transfer is drawn as one batch; with GS processing on the worker the bracket goes to it in the queue */
-        if (gs_thread_on) gs_thread_put_dma(1); else gs_in_dma++;
+        if (vif_thread_on) vif_thread_put_dma(1); else if (gs_thread_on) gs_thread_put_dma(1); else gs_in_dma++;
         if (k->mode == 1) run_chain(k->channel, k->tadr, k->tte);
         else deliver_mem(k->channel, k->madr, k->qwc);
-        if (gs_thread_on) gs_thread_put_dma(0); else { gs_in_dma--; gs_flush_async(); }
+        if (vif_thread_on) vif_thread_put_dma(0); else if (gs_thread_on) gs_thread_put_dma(0); else { gs_in_dma--; gs_flush_async(); }
         hw_raise_dmac(k->channel);
         return 1;
     case HW_DMA_SPR_TO:

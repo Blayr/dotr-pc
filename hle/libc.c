@@ -115,7 +115,9 @@ HLE_FUNC u32 sceDevVu0GetTpc(void) { return 0; }
 HLE_FUNC s32 sceDevVu0GetCnd(void *cnd) { (void)cnd; return 0; }
 HLE_FUNC s32 sceDevVu0PutCnd(void *cnd) { (void)cnd; return 0; }
 HLE_FUNC void sceGsResetPath(void) {}
-HLE_FUNC s32 sceGsSyncPath(s32 mode, s32 timeout) { (void)mode; (void)timeout; return 0; }
+/* sceGsSyncPath: the frame's drawing is done (with VIF1 on a worker thread, waits for it: gfx/vif_thread.c) */
+void gfx_sync_path(void);
+HLE_FUNC s32 sceGsSyncPath(s32 mode, s32 timeout) { (void)mode; (void)timeout; gfx_sync_path(); return 0; }
 
 /* newlib's system calls for its stdio (the game only prints debug text through it; no files are opened by name).
  * fstat and isatty answer as the game's own newlib does (main_022.c: a character device, st_mode 0x2000; a tty);

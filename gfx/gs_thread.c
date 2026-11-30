@@ -35,6 +35,8 @@ static __declspec(thread) int t_worker;
 static u8 *ring;
 static volatile LONGLONG wpos, rpos;   /* bytes written / consumed (never wrap) */
 static volatile LONG busy, quitting;
+static volatile LONG hold_req, paused;   /* gs_thread_hold: the worker waits between two entries */
+static int held;                         /* the game thread holds it (gs_thread_sync returns at once meanwhile) */
 static SRWLOCK lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE cv_work = CONDITION_VARIABLE_INIT, cv_done = CONDITION_VARIABLE_INIT;
 static HANDLE worker;
@@ -63,6 +65,15 @@ static DWORD WINAPI worker_main(LPVOID arg)
         if (w == r && quitting) break;
         while (r != w) {
             const entry *e = (const entry *)(ring + (r % RING_BYTES));
+            if (hold_req) {   /* the game thread reads the picture out: wait here until it is done */
+                InterlockedExchange64(&rpos, r);
+                AcquireSRWLockExclusive(&lock);
+                paused = 1;
+                WakeAllConditionVariable(&cv_done);
+                while (hold_req) SleepConditionVariableSRW(&cv_work, &lock, INFINITE, 0);
+                paused = 0;
+                ReleaseSRWLockExclusive(&lock);
+            }
             if (e->type == E_PAD) {
                 r += (LONGLONG)(RING_BYTES - (u32)(r % RING_BYTES));
             } else {
@@ -156,6 +167,8 @@ int gs_thread_sync_timeout(unsigned ms)
     DWORD t0 = GetTickCount();
     double c0;
     if (!gs_thread_on || t_worker) return 1;
+    if (held) return 1;   /* held between two entries: the game thread owns the GS until it lets go */
+    if (vif_thread_on && !vif_on_worker() && !vif_thread_sync_timeout(ms)) return 0;   /* what VIF1 still has first */
     c0 = gfx_ms_now();
     AcquireSRWLockExclusive(&lock);
     while (rpos != wpos || busy) {
@@ -169,6 +182,32 @@ int gs_thread_sync_timeout(unsigned ms)
 }
 
 void gs_thread_sync(void) { gs_thread_sync_timeout(INFINITE); }
+
+/* The vblank with VIF1 on its worker: instead of waiting for everything queued (the next frame's VU1 work may still be
+ * on its way), the GS worker stops between two of its entries; the game thread then owns the GS and the GPU context
+ * (the displayed buffer was finished before the game's last swap: sceGsSyncPath waits for it). */
+void gs_thread_hold(void)
+{
+    double c0;
+    if (!gs_thread_on || t_worker || held) return;
+    c0 = gfx_ms_now();
+    AcquireSRWLockExclusive(&lock);
+    InterlockedExchange(&hold_req, 1);
+    while (busy && !paused) SleepConditionVariableSRW(&cv_done, &lock, 10, 0);
+    ReleaseSRWLockExclusive(&lock);
+    held = 1;
+    gfx_t_gs_wait += gfx_ms_now() - c0;
+}
+
+void gs_thread_release(void)
+{
+    if (!held) return;
+    held = 0;
+    AcquireSRWLockExclusive(&lock);
+    InterlockedExchange(&hold_req, 0);
+    WakeAllConditionVariable(&cv_work);
+    ReleaseSRWLockExclusive(&lock);
+}
 
 void gs_thread_start(void)
 {

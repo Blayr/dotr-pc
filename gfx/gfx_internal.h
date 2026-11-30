@@ -127,6 +127,21 @@ void gs_thread_sync(void);
 int  gs_thread_sync_timeout(unsigned ms);
 void gs_thread_put_gif(int path, const qword *q, u32 nq);
 void gs_thread_put_dma(int begin);
+void gs_thread_hold(void);      /* the GS worker stops between two entries (the vblank's picture), the queue fills on */
+void gs_thread_release(void);
+/* vif_thread.c: VIF1 and the VU1 programs on a worker (with the GS worker, the game) */
+extern int vif_thread_on;
+extern double gfx_t_vif_wait;
+int  vif_on_worker(void);
+void vif_thread_start(void);
+void vif_thread_stop(void);
+void vif_thread_sync(void);
+int  vif_thread_sync_timeout(unsigned ms);
+void vif_thread_put(int channel, const u32 *w, u32 nwords);
+void vif_thread_put_dma(int begin);
+int  vif_defer_signal(u32 reg, u64 v);   /* on the VIF worker: made on the game thread at its next sync (1) */
+int  vif_defer_intc(int source);
+int  capture_active(void);       /* capture.c */
 void gs_signal_reg(u32 reg, u64 v);   /* gs.c: SIGNAL / FINISH / LABEL, on the game thread */
 double gfx_ms_now(void);
 extern int gfx_no_draw;   /* gfx_config.no_draw (or DOTR_GFX_NO_DRAW), off while captures are armed */

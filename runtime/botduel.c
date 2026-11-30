@@ -94,6 +94,7 @@ static void stop(int code, const char *why)
     con_printf("DotR-PC bot duel: %s\n", why);
     if (g_log) fclose(g_log);
     log_close();
+    gfx_stop_workers();
     ExitProcess((UINT)code);
 }
 

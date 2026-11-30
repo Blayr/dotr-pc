@@ -40,6 +40,7 @@ void rt_stop_ok(const char *why)
     con_printf("DotR-PC: %s after %u frames\n", why, rt_vblanks());
     hw_log(2, "end: %s", why);
     snd_shutdown();
+    gfx_stop_workers();
     log_close();
     ExitProcess(0);
 }

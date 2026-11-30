@@ -126,5 +126,6 @@ void rt_problem_box(void)
 void rt_exit(unsigned code)
 {
     if (code) rt_problem_box();
+    gfx_stop_workers();
     ExitProcess(code);
 }

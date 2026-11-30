@@ -471,6 +471,7 @@ void gs_write_reg(u32 reg, u64 v)
 void gs_signal_reg(u32 reg, u64 v)
 {
     u32 id = (u32)v, mask = (u32)(v >> 32), cur;
+    if (vif_defer_signal(reg, v)) return;   /* met on the VIF worker: made on the game thread at its next sync */
     switch (reg) {
     case 0x60:  /* SIGNAL: ID bits under the mask */
         cur = (u32)gs.siglblid;
@@ -494,6 +495,8 @@ void gs_signal_reg(u32 reg, u64 v)
 void gfx_gs_priv_write(hw_u32 addr, hw_u64 v)
 {
     capture_note_priv(addr, v);
+    if (vif_thread_on && ((addr & 0x1FF0) == 0x1000 || (addr & 0x1FF0) == 0x1010 || (addr & 0x1FF0) == 0x1080))
+        vif_thread_sync();   /* the queued drawing's SIGNAL/FINISH/LABEL land before the game changes them */
     switch (addr & 0x1FF0) {
     case 0x0000: gs.pmode = v; break;
     case 0x0010: gs.smode1 = v; break;
@@ -529,6 +532,8 @@ void gfx_gs_priv_write(hw_u32 addr, hw_u64 v)
 
 hw_u64 gfx_gs_priv_read(hw_u32 addr)
 {
+    if (vif_thread_on && ((addr & 0x1FF0) == 0x1000 || (addr & 0x1FF0) == 0x1010 || (addr & 0x1FF0) == 0x1080))
+        vif_thread_sync();
     switch (addr & 0x1FF0) {
     case 0x1000: {
         /* FIELD bit toggles with the vblank count; FIFO reports empty */

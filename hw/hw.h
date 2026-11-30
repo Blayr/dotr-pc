@@ -92,6 +92,7 @@ typedef struct gfx_config {
 
 int    gfx_init(const gfx_config *cfg);      /* 1 = ok */
 void   gfx_shutdown(void);
+void   gfx_stop_workers(void);   /* before ExitProcess */
 
 /* Channels VIF1, GIF, SPR->VIF1 paths. Returns 0 when the channel is not one gfx handles. */
 int    gfx_dma_kick(const hw_dma_kick *k);

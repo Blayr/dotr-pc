@@ -55,6 +55,8 @@ int gfx_init(const gfx_config *c)
          * off; never with DOTR_VU1X_VERIFY (its lockstep check snapshots the GIF state on the game thread) */
         const char *t = getenv("DOTR_GS_THREAD");
         if (cfg.gs_thread && gs_gpu_only && !(t && t[0] == '0') && !getenv("DOTR_VU1X_VERIFY")) gs_thread_start();
+        t = getenv("DOTR_VIF_THREAD");   /* VIF1 and VU1 on their own worker (vif_thread.c); =0 turns it off */
+        if (gs_thread_on && !(t && t[0] == '0')) vif_thread_start();
     }
     if (!cfg.headless && !display_open(cfg.window_scale ? cfg.window_scale : 2)) {
         hw_log(0, "gfx: could not open the display window");
@@ -64,8 +66,17 @@ int gfx_init(const gfx_config *c)
     return 1;
 }
 
+/* before ExitProcess: the drawing workers stop between two entries (at most ~2 s each); ExitProcess with the VIF1
+ * worker still running VU1 programs crashed in the process teardown under Wine */
+void gfx_stop_workers(void)
+{
+    vif_thread_stop();
+    gs_thread_stop();
+}
+
 void gfx_shutdown(void)
 {
+    vif_thread_stop();
     gs_thread_stop();
     gs_par_shutdown();
     gs_gpu_shutdown();
@@ -269,12 +280,14 @@ static void timing_field(void)
     }
 }
 
-void gfx_vblank(int field)
+static void vblank_inner(int field)
 {
     const u32 *img;
     int w, h;
     (void)field;
-    gs_thread_sync();   /* the field's drawing is done before anything below looks at it */
+    /* the field's drawing is done before anything below looks at it (with VIF1 on its worker, the GS worker is held
+     * instead: gfx_vblank) */
+    if (!vif_thread_on) gs_thread_sync();
     gp_field();
     {   /* DOTR_GPU_SYNC_EACH_FIELD=1 (renderer=gpu): the CPU copy of GS memory refreshed every field (bisecting) */
         static int sync = -1;
@@ -308,6 +321,18 @@ void gfx_vblank(int field)
     }
     display_pump();
     if (display_take_f12()) { if (f12_handler) f12_handler(); else capture_request(); }
+}
+
+
+void gfx_vblank(int field)
+{
+    /* VIF1 on its worker: the next frame's VU1 work goes on; the GS worker stops between two entries while the
+     * displayed picture is read out. A capture needs everything queued drawn (its snapshot must match its stream). */
+    if (vif_thread_on) {
+        if (capture_active()) gs_thread_sync(); else gs_thread_hold();
+    }
+    vblank_inner(field);
+    gs_thread_release();
 }
 
 void gfx_pump(void) { if (!cfg.headless) display_pump(); }

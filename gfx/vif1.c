@@ -226,7 +226,7 @@ static void begin_command(u32 code)
     }
     vif1.wbuf_n = 0;
     if ((code >> 31) & 1)
-        hw_raise_intc(HW_INTC_VIF1);   /* i-bit; the stall is not modelled (the game resumes it at once) */
+        if (!vif_defer_intc(HW_INTC_VIF1)) hw_raise_intc(HW_INTC_VIF1);   /* i-bit; the stall is not modelled (the game resumes it at once) */
 }
 
 static void data_word(u32 w)

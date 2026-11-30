@@ -162,6 +162,13 @@ void capture_begin_frame(void)
     }
 }
 
+/* a capture is armed, being recorded or may start at the next field (the vblank then waits for all queued drawing,
+ * VIF1 included, so the snapshot and the stream after it match) */
+int capture_active(void)
+{
+    return armed || recording || auto_left || (auto_next && *auto_next) || (field_no == 0 && getenv("DOTR_GFX_CAPTURE_AT"));
+}
+
 void capture_note_kick(const hw_dma_kick *k) { event(EV_KICK, k, (u32)sizeof *k); }
 
 void capture_note_priv(u32 addr, u64 v)

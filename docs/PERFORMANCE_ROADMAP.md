@@ -1,0 +1,64 @@
+# Performance roadmap
+
+## The goal
+
+Duelists of the Roses is a 2001 PS2 game. The port should run at the game's own speed (30 pictures a second in
+3D scenes, 60 fields a second) on **old, low-end PCs**, not only on recent hardware. The Steam Deck is the first
+target because it is a fixed, measurable machine, but "fast enough on the Deck" is a starting point, not the bar.
+A fix that only works because the Deck has spare cores or a strong GPU is a stopgap and is marked as one below.
+
+Working target for "low-end" (to be confirmed with real machines):
+
+- CPU: 2 cores / 4 threads, ~2012 laptop class (e.g. Core i5-3xxxU, ~1.8-2.6 GHz), 32-bit build
+- GPU: integrated, Direct3D 11 feature level 11_0 (Intel HD 4000 class)
+- RAM: 4 GB
+
+Rule of thumb for every change: measure what it costs per frame in **CPU cycles** (not milliseconds on one
+machine), and note how many threads it needs to be fast.
+
+## Where the time goes (Steam Deck, November 2026)
+
+| Scene | Status on the Deck | Main cost |
+|---|---|---|
+| Intro | 30 fps | GPU drawing (fast renderer) |
+| Title | 30 fps | small |
+| Overworld | 60 fps | small |
+| Duel board | 30 fps | GS drawing; antialiased lines now batched |
+| 3D battle animations | 30 fps average (was 15) | **VU1 programs: ~4 million instruction pairs per picture** |
+
+Battle animations, per picture (Mystical Elf's attack, replayed capture):
+
+- VU1: ~3.96 M instruction pairs, ~63 M CPU cycles (~16 cycles per pair, ~43 host instructions per pair).
+  On a real PS2 the same work is ~4.4 M VU1 cycles (~15 ms at 295 MHz).
+- The game's own EE code: ~11 ms per picture on the Deck.
+- GIF/GS processing: ~6 ms per picture.
+
+## Done, and what it depends on
+
+- **VIF1 and VU1 on their own worker thread** (`gfx/vif_thread.c`). This is how the PS2 itself works: the frame's
+  DMA runs while the EE builds the next frame. It took battles from 15 to 30 fps on the Deck. **Stopgap for
+  low-end:** it needs a free core. With the game thread, the VIF1 worker and the GS worker, the game wants 3 busy
+  threads; on a 2-core machine they share cores and the gain shrinks. The VU1 work itself is still ~63 M cycles a
+  picture, which alone is ~25-35 ms on a 2 GHz laptop core.
+- Fast GPU renderer (`renderer=fast`): hardware rasterization with caches, falling back to the exact path. Its GPU
+  cost on the Deck is a few ms a picture; not yet measured on an integrated Intel GPU.
+
+## To do, in order of value for low-end PCs
+
+1. **Cheaper VU1 translation** (`gfx/vu1x/gen_vu1x.py`). Today each instruction pair runs the interpreter's
+   generic step specialized by the compiler, with stall bookkeeping, a flag-latency queue and Q/P timing kept
+   dynamically. Goal: ~4-5 cycles per pair (3-4x), so a battle picture's VU1 work fits in ~10 ms on one slow core,
+   thread or no thread. Ideas: compute stalls and flag/Q timing statically per block where entry state allows,
+   keep VF registers in host registers within a block, drop the per-pair guard/pc stores, inline the flag queue,
+   chain blocks without the dispatch table. Keep the lockstep check (`DOTR_VU1X_VERIFY=1`) bit-exact.
+2. **Measure on a real low-end machine** (or a Deck with cores disabled and clocks capped): battle sweep
+   (`DOTR_ANIM_SWEEP`), bot duel, intro. Record cycles per frame per stage.
+3. GPU cost on integrated graphics: the fast renderer's exact-path fallbacks and texture decodes.
+4. Hitches: worst frames of 40-60 ms in battles (model loads, first-use pipeline creation).
+
+## How to measure
+
+- `DOTR_ANIM_SWEEP=<from>-<to>`: every monster's battle animation, CSV in `Logs\` (see DEVELOPING.md).
+- `gfxreplay` on a capture prints VU1 ns per pair and the time per stage; under Linux, `perf record -e cycles:u`
+  on the replay gives clock-independent cycle counts per object file.
+- Run one game instance at a time; other GPU or CPU load makes the worst frames many times too long.
