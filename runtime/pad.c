@@ -159,6 +159,24 @@ int rt_pad_read(int port, unsigned char *buf)
     } else {
         int pad = xinput(port, &b, axes);
         if (port == 0) {
+            /* Player 1 takes every connected controller: run outside Steam, Proton lists Steam's virtual pads (idle in
+             * the desktop) beside the real ones, so the pad in hand is often not slot 0. Sticks: the first slot whose
+             * sticks are off centre. (Player 2 still reads slot 1 alone.) */
+            static int logged;
+            int k;
+            for (k = 1; k < 4; k++) {
+                unsigned kb = 0;
+                unsigned char ka[4] = { 0x80, 0x80, 0x80, 0x80 };
+                if (!xinput(k, &kb, ka)) continue;
+                if (!logged) hw_log(2, "pad: player 1 also reads controller slot %d", k);
+                b |= kb;
+                if (!pad || (axes[0] > 0x60 && axes[0] < 0xA0 && axes[1] > 0x60 && axes[1] < 0xA0 &&
+                             axes[2] > 0x60 && axes[2] < 0xA0 && axes[3] > 0x60 && axes[3] < 0xA0)) memcpy(axes, ka, 4);
+                pad = 1;
+            }
+            logged = 1;
+        }
+        if (port == 0) {
             b |= keyboard();
 #if !DOTR_VANILLA
             /* hold to fast-forward: Tab, or the right stick pushed right (the game never reads that axis) */

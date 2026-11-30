@@ -6,6 +6,7 @@
  * is the runtime's 60 Hz clock: Present does not wait for the monitor. */
 #define COBJMACROS
 #include <windows.h>
+#include <stdlib.h>
 #include <d3d11.h>
 #include <dxgi.h>
 #include "display.h"
@@ -209,6 +210,10 @@ int display_open(int scale)
     if (r.right > 0 && r.bottom > 0) { cw = r.right; ch = r.bottom; }
     if (!create_chain()) { DestroyWindow(wnd); wnd = NULL; return 0; }
     focused = GetForegroundWindow() == wnd;
+    {   /* fullscreen=1 in DotR-PC.ini (DOTR_FULLSCREEN): start in the borderless full screen Alt+Enter gives */
+        const char *fs = getenv("DOTR_FULLSCREEN");
+        if (fs && fs[0] == '1') toggle_full();
+    }
     return 1;
 }
 
