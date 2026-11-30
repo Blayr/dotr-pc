@@ -682,6 +682,9 @@ static void put_vert(fvert *o, const gs_vertex *v, const gs_vertex *cv, const fa
 
 static unsigned last_epoch = ~0u;   /* resolve's cache: the previous state, resolved in this epoch */
 u32 gs_fast_state_tag;               /* gs_draw.c: the gs_state_gen the state passed next was built from (0: unknown) */
+static unsigned st_serial = 1;       /* changes whenever resolve's cached state (last_st) is replaced */
+static unsigned cur_serial;          /* the batch's state is last_st of that serial (0: not known to be) */
+static int resolve_hit;              /* the last resolve returned last_st itself */
 
 /* The GS state as the fast renderer's batch state: 1 resolved into *out, 0 the exact path must draw it, 2 nothing
  * is drawn (depth test NEVER, scissor empty) */
@@ -696,9 +699,11 @@ static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
     static fast_state last_s;       /* the previous primitive's state, resolved into last_st in epoch last_epoch */
     static bstate last_st;
     static u32 last_tag;
+    resolve_hit = 0;
     if (last_epoch == fast_epoch &&
         ((gs_fast_state_tag && gs_fast_state_tag == last_tag) || !memcmp(s, &last_s, sizeof *s))) {   /* the same state */
         *out = last_st;
+        resolve_hit = 1;
         return 1;
     }
     /* what it cannot draw: the exact path */
@@ -826,7 +831,7 @@ static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
         st.sc.left = s->scx0; st.sc.top = s->scy0; st.sc.right = x1; st.sc.bottom = y1;
         if (st.sc.right <= st.sc.left || st.sc.bottom <= st.sc.top) return 2;   /* nothing inside */
     }
-    last_s = *s; last_st = st; last_epoch = fast_epoch; last_tag = gs_fast_state_tag;
+    last_s = *s; last_st = st; last_epoch = fast_epoch; last_tag = gs_fast_state_tag; st_serial++;
     *out = st;
     return 1;
 }
@@ -912,11 +917,13 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
         }
         if (!prog_copy(st.ct, mnx >> 4, mny >> 4, (mxx + 15) >> 4, (mxy + 15) >> 4)) return 0;
     }
-    if (nvq && (nvq + 6 > VB_VERTS || memcmp(&st, &cur, sizeof st) != 0)) {
+    /* the batch goes on while the state is the same: known without comparing when both are resolve's cached state */
+    if (nvq && (nvq + 6 > VB_VERTS || (!(resolve_hit && cur_serial == st_serial) && memcmp(&st, &cur, sizeof st) != 0))) {
         flush_batch();
         if (last_epoch != fast_epoch) { last_epoch = ~0u; return gs_fast_prim(s, v, type, gp, tlo, thi); }   /* never, but safe */
     }
     cur = st;
+    cur_serial = resolve_hit ? st_serial : 0;
     {
         float zs = zscale_of(s->zpsm);
         u32 zm = zmax_of(s->zpsm);
@@ -992,6 +999,7 @@ int gs_fast_pix_begin(const fast_state *s, u32 tlo, u32 thi, int bx0, int by0, i
     st.pts = 1;
     if (nvq && memcmp(&st, &cur, sizeof st) != 0) flush_batch();
     cur = st;
+    cur_serial = 0;
     px_st = st;
     px_zmax = zmax_of(s->zpsm); px_zscale = zscale_of(s->zpsm);
     px_x0 = px_y0 = 0x7FFFFFFF; px_x1 = px_y1 = -0x7FFFFFFF;
