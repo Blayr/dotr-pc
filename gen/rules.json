@@ -281,6 +281,36 @@
    "why": "experiments: the other detail tabs keep the violet window",
    "old": "s32 lSzDuel_DrawBuildDeck_Detail_Ability_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n",
    "new": "s32 lSzDuel_DrawBuildDeck_Detail_Ability_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* experiments */\n"
+  },
+  {
+   "file": "duel_szduel_state.c",
+   "why": "experiments: DOTR_UI_TRACE note (SetHandTag)",
+   "old": "s32 SzDuel_SetHandTag(s32 player, s32 slot, s32 tag) {\n",
+   "new": "s32 SzDuel_SetHandTag(s32 player, s32 slot, s32 tag) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"SetHandTag\", player, slot, tag, 0); }   /* experiments */\n"
+  },
+  {
+   "file": "duel_szduel_state.c",
+   "why": "experiments: DOTR_UI_TRACE note (ClearHandTag)",
+   "old": "s32 SzDuel_ClearHandTag(s32 player) {\n",
+   "new": "s32 SzDuel_ClearHandTag(s32 player) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"ClearHandTag\", player, 0, 0, 0); }   /* experiments */\n"
+  },
+  {
+   "file": "duel_szduel_unit.c",
+   "why": "experiments: DOTR_UI_TRACE note (CalcUnitMovable)",
+   "old": "s32 SzDuel_CalcUnitMovable(s32 pt_r0, s32 pt_r1) {\n",
+   "new": "s32 SzDuel_CalcUnitMovable(s32 pt_r0, s32 pt_r1) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"CalcUnitMovable\", pt_r0, pt_r1, 0, 0); }   /* experiments */\n"
+  },
+  {
+   "file": "rules_ta_finishmove.c",
+   "why": "experiments: DOTR_UI_TRACE note (FinishMove)",
+   "old": "int Ta_FinishMove(int nSide, int nID, int nX, int nZ, void *eInfo_v, int PrNo)\n{\n",
+   "new": "int Ta_FinishMove(int nSide, int nID, int nX, int nZ, void *eInfo_v, int PrNo)\n{\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"FinishMove\", nSide, nID, nX, nZ); }   /* experiments */\n"
+  },
+  {
+   "file": "duel_szduel_state.c",
+   "why": "experiments: DOTR_UI_TRACE note (init)",
+   "old": "s32 SzDuel_InqHandPhase(s32 player) {\n",
+   "new": "s32 SzDuel_InqHandPhase(s32 player) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"init\", -1, 0, 0, 0); }   /* experiments */\n"
   }
  ],
  "cut_why": "the PSS movie player (movie_play and everything only it reaches) is lane C movie/movie_play.c",

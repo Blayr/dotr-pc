@@ -224,3 +224,54 @@ void rt_fusion_detail_alive(void) { col_idle = 0; }
 static int frame_on;
 void rt_fusion_frame(int on) { frame_on = on && col_on; }
 int rt_fusion_frame_on(void) { return frame_on; }
+
+/* ---- DOTR_UI_TRACE=1: what the human player's duel UI does (to build the fusion preview on) ---------------------
+ * Each field: the hands with their pick tags, the cursors, the board cells reachable now (the movable map) and the
+ * duel state's UI bytes 0xC80-0xD70, logged when they change; plus the calls rt_ui_note gets (gen/rules.json). */
+void hw_log(int level, const char *fmt, ...);
+unsigned char SzDuel_GetMapMovable(int x, int y);
+#define DUEL_BASE 0x00317490u
+static int ui_trace = -1;
+static uint8_t ui_prev[0xD70];
+
+static void ui_tick(void)
+{
+    const uint8_t *d = (const uint8_t *)(uintptr_t)DUEL_BASE;
+    char line[600];
+    int n = 0, s, i, x, y, reach = 0, minv = 0xFF, mx = -1, mz = -1;
+    for (s = 0; s < 2; s++) {
+        const uint16_t *h = (const uint16_t *)(d + s * 0x350 + 0x324);
+        n += snprintf(line + n, sizeof line - n, "S%d hand", s);
+        for (i = 0; i < 5; i++) n += snprintf(line + n, sizeof line - n, " %x:%03x", h[i] >> 12, h[i] & 0xFFF);
+        n += snprintf(line + n, sizeof line - n, " cur %d,%d f346 %02x | ", d[s * 0x350 + 0x33D], d[s * 0x350 + 0x33E],
+                      d[s * 0x350 + 0x346]);
+    }
+    for (y = 0; y < 7; y++)
+        for (x = 0; x < 7; x++) {
+            unsigned v = SzDuel_GetMapMovable(x, y);
+            if (v < 0xFF) { reach++; if ((int)v < minv) { minv = (int)v; mx = x; mz = y; } }
+        }
+    n += snprintf(line + n, sizeof line - n, "movable %d (min %d at %d,%d)", reach, minv, mx, mz);
+    {
+        static char prev_line[600];
+        if (strcmp(line, prev_line)) { hw_log(2, "ui: %s", line); strcpy(prev_line, line); }
+    }
+    {
+        char dl[600]; int m = 0, k;
+        for (k = 0xC80; k < 0xD70 && m < 560; k++)
+            if (d[k] != ui_prev[k]) m += snprintf(dl + m, sizeof dl - m, " %03x:%02x>%02x", k, ui_prev[k], d[k]);
+        if (m) hw_log(2, "ui: state%s", dl);
+        memcpy(ui_prev + 0xC80, d + 0xC80, 0xD70 - 0xC80);
+    }
+}
+
+void rt_ui_note(const char *what, int a, int b, int c, int dd)
+{
+    if (ui_trace < 0) {
+        FILE *flag = fopen("ui-trace.flag", "rb");   /* or a file of that name next to the game (Steam's start) */
+        ui_trace = getenv("DOTR_UI_TRACE") != NULL || flag != NULL;
+        if (flag) fclose(flag);
+        if (ui_trace) rt_on_vblank(ui_tick);
+    }
+    if (ui_trace && what && strcmp(what, "init")) hw_log(2, "ui: call %s %d %d %d %d", what, a, b, c, dd);
+}
