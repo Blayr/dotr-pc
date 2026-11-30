@@ -221,6 +221,12 @@
    "why": "experiments: hold Cross to flip the Monster Battle setting for one battle (the modding tool's InvertMonsterBattleWithButtonPress)",
    "old": "    return SzData_GetOption(0,  1);\n}",
    "new": "    /* experiments: Cross held on either controller while the battle starts flips the saved Monster Battle setting\n     * (show / abbreviate) for that battle only (Blayr's InvertMonsterBattleWithButtonPress for the DotR modding tool) */\n    return (SzData_GetOption(0,  1) != 0) ^ ((SzPad_Check(0,  1,  0x40) | SzPad_Check(1,  1,  0x40)) != 0);\n}"
+  },
+  {
+   "file": "duel_szduel_cards.c",
+   "why": "experiments: fusion monsters' card body in violet, a recoloured palette around the body sprite (runtime/experiments.c)",
+   "old": "        arg0 = ExSortPrim_Pipe(arg0,  (s32)&sprite,  0,  0);\n        ExAssignTexture(&sprite,  (void *)game->slots[frameEntry->tex],  0);",
+   "new": "        {   /* experiments: a fusion monster's body in violet: a purple copy of the body texture's palette uploaded\n             * just before the body sprite, the original right after (runtime/experiments.c) */\n            int rt_fusion_is(int card);\n            int rt_fusion_clut_pipe(int packet, u64 tex0, int slot, int purple);\n            int fus = kind == 0 && rt_fusion_is(cardId);\n            u64 ftex0 = fus ? *(u64 *)((u8 *)game->slots[entry->tex] + 0x30) : 0;\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  1);\n            arg0 = ExSortPrim_Pipe(arg0,  (s32)&sprite,  0,  0);\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  0);\n        }\n        ExAssignTexture(&sprite,  (void *)game->slots[frameEntry->tex],  0);"
   }
  ],
  "cut_why": "the PSS movie player (movie_play and everything only it reaches) is lane C movie/movie_play.c",
