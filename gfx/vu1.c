@@ -728,10 +728,17 @@ static __forceinline void exec_lower(u32 w, u32 pc, lower_res *r, int *reads, in
 
 /* ---- the run loop ---------------------------------------------------------------------------------- */
 
-static void write_vec(vu_vec *d, const vu_vec *s, u32 dest)
+/* One 128-bit store (old lanes blended back in where dest does not write): the next instruction reads the register
+ * with one 128-bit load, and four 32-bit stores before it defeated store-to-load forwarding - a stall of a dozen
+ * cycles on every dependent pair (MULA/MADDA/MADD chains are nothing else). */
+static __forceinline void write_vec(vu_vec *d, const vu_vec *s, u32 dest)
 {
-    int i;
-    for (i = 0; i < 4; i++) if (HASC(dest, i)) d->u[i] = s->u[i];
+    __m128i v = _mm_loadu_si128((const __m128i *)s->u);
+    if ((dest & 15) != 15) {
+        __m128i m = dest_mask(dest);
+        v = _mm_or_si128(_mm_and_si128(v, m), _mm_andnot_si128(m, _mm_loadu_si128((const __m128i *)d->u)));
+    }
+    _mm_storeu_si128((__m128i *)d->u, v);
 }
 
 /* One instruction pair: everything the hardware does in its cycle(s). The interpreter calls it in a loop; the

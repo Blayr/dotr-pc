@@ -1427,9 +1427,13 @@ void gs_draw_prim(const gs_vertex *v, int n)
         static int nocache = -1;
         if (nocache < 0) nocache = getenv("DOTR_GS_STATE_CACHE") && getenv("DOTR_GS_STATE_CACHE")[0] == '0';
         if (nocache || cached_gen != gs_state_gen) { env_setup(&cached); cached_gen = gs_state_gen; }
-        e = cached;
-        e.fbt = gs_fbtab_get(e.fbp, e.fbw, e.fpsm);
-        e.zbt = gs_fbtab_get(e.zbp, e.fbw, e.zpsm);
+        cached.fbt = gs_fbtab_get(cached.fbp, cached.fbw, cached.fpsm);
+        cached.zbt = gs_fbtab_get(cached.zbp, cached.fbw, cached.zpsm);
+        if (gs_gpu_only && type != 7 && !(cached.tme && (tt_dump || tt_repl))) {   /* the GPU draws it: only read */
+            gpu_queue_prim(&cached, v, type, type == 0 ? 1 : (type <= 2 || type == 6) ? 2 : 3);
+            return;
+        }
+        e = cached;   /* the CPU paths change their copy (texture rows, threads) */
     }
     if (e.tme && (tt_dump || tt_repl)) e.repl = tex_tools(&e, v, type == 0 ? 1 : (type <= 2 || type == 6) ? 2 : 3);
     if (gs_gpu_on && type != 7) {
