@@ -131,7 +131,14 @@ static void present_gpu(void)
     int fw, fh;
     key[0] = gs.pmode; key[1] = gs.dispfb[0]; key[2] = gs.dispfb[1]; key[3] = gs.display[0]; key[4] = gs.display[1];
     key[5] = gs.smode2; key[6] = gs.bgcolor;
-    if (tex && gen == gs_write_gen && !memcmp(key, last, sizeof key)) {
+    /* with VIF1 on its worker the back buffer is drawn all the time; the displayed one is finished only once the GS
+     * worker has drawn up to the game's last sceGsSyncPath (gfx_shown_mark, from the vblank's hold): until then the
+     * last picture stands, and no field waits for the worker or the GPU (a GPU-bound battle effect: up to 150 ms).
+     * Every 8 fields without a sync at all, read anyway (for anything that never syncs). */
+    static unsigned fields_since, marks_seen;
+    u32 now_gen = vif_thread_on ? gfx_shown_mark : gs_write_gen;
+    if (vif_thread_on && gs_thread_marks() != marks_seen) { marks_seen = gs_thread_marks(); fields_since = 0; }
+    if (tex && gen == now_gen && !memcmp(key, last, sizeof key) && (!vif_thread_on || ++fields_since < 8)) {
         frame_reused++;
     } else {
         tex = NULL;
@@ -139,7 +146,8 @@ static void present_gpu(void)
         if (!gs_display_size(&fw, &fh)) return;
         tex = gs_gpu_picture(fw, fh);
         if (!tex) return;
-        tw = fw; th = fh; gen = gs_write_gen; memcpy(last, key, sizeof key);
+        tw = fw; th = fh; gen = now_gen; memcpy(last, key, sizeof key);
+        fields_since = 0;
     }
     display_present_texture(tex, tw, th);
 }
@@ -324,12 +332,14 @@ static void vblank_inner(int field)
 }
 
 
+unsigned gfx_shown_mark;
+
 void gfx_vblank(int field)
 {
     /* VIF1 on its worker: the next frame's VU1 work goes on; the GS worker stops between two entries while the
      * displayed picture is read out. A capture needs everything queued drawn (its snapshot must match its stream). */
     if (vif_thread_on) {
-        if (capture_active()) gs_thread_sync(); else gs_thread_hold();
+        if (capture_active()) gs_thread_sync(); else gfx_shown_mark = gs_thread_hold();
     }
     vblank_inner(field);
     gs_thread_release();

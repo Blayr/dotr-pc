@@ -36,6 +36,8 @@ static u8 *ring;
 static volatile LONGLONG wpos, rpos;   /* bytes written / consumed (never wrap) */
 static volatile LONG busy, quitting;
 static volatile LONG hold_req, paused;   /* gs_thread_hold: the worker waits between two entries */
+static LONGLONG frame_mark;              /* the queue's end at the game's last sceGsSyncPath */
+static unsigned mark_n, reached_n;       /* that mark's number; the last mark the worker had drawn up to at a hold */
 static int held;                         /* the game thread holds it (gs_thread_sync returns at once meanwhile) */
 static SRWLOCK lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE cv_work = CONDITION_VARIABLE_INIT, cv_done = CONDITION_VARIABLE_INIT;
@@ -65,7 +67,7 @@ static DWORD WINAPI worker_main(LPVOID arg)
         if (w == r && quitting) break;
         while (r != w) {
             const entry *e = (const entry *)(ring + (r % RING_BYTES));
-            if (hold_req) {   /* the game thread reads the picture out: wait here until it is done */
+            if (hold_req) {   /* the game thread reads the picture out: wait here until it is done */   /* the game thread reads the picture out: wait here until it is done */
                 InterlockedExchange64(&rpos, r);
                 AcquireSRWLockExclusive(&lock);
                 paused = 1;
@@ -186,17 +188,30 @@ void gs_thread_sync(void) { gs_thread_sync_timeout(INFINITE); }
 /* The vblank with VIF1 on its worker: instead of waiting for everything queued (the next frame's VU1 work may still be
  * on its way), the GS worker stops between two of its entries; the game thread then owns the GS and the GPU context
  * (the displayed buffer was finished before the game's last swap: sceGsSyncPath waits for it). */
-void gs_thread_hold(void)
+unsigned gs_thread_hold(void)
 {
     double c0;
-    if (!gs_thread_on || t_worker || held) return;
+    if (!gs_thread_on || t_worker || held) return reached_n;
     c0 = gfx_ms_now();
     AcquireSRWLockExclusive(&lock);
     InterlockedExchange(&hold_req, 1);
     while (busy && !paused) SleepConditionVariableSRW(&cv_done, &lock, 10, 0);
     ReleaseSRWLockExclusive(&lock);
     held = 1;
+    /* drawn up to the last frame's end? (64-bit reads: a 32-bit build) */
+    if (InterlockedCompareExchange64(&rpos, 0, 0) >= frame_mark) reached_n = mark_n;
     gfx_t_gs_wait += gfx_ms_now() - c0;
+    return reached_n;
+}
+
+/* sceGsSyncPath with VIF1 on its worker: everything the finished frame sent is in this queue now (vif_thread.c).
+ * A hold reports this mark once the worker has drawn up to it: only then is the displayed buffer finished. */
+unsigned gs_thread_marks(void) { return mark_n; }
+
+void gs_thread_mark(void)
+{
+    frame_mark = InterlockedCompareExchange64(&wpos, 0, 0);   /* the VIF1 worker, its producer, is idle now */
+    mark_n++;
 }
 
 void gs_thread_release(void)

@@ -219,6 +219,7 @@ void gfx_sync_path(void)
 {
     if (!vif_thread_on) return;
     vif_thread_sync();
+    gs_thread_mark();   /* the frame's drawing is all queued for the GS worker */
 }
 
 void vif_thread_start(void)

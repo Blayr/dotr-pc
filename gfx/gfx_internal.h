@@ -127,8 +127,12 @@ void gs_thread_sync(void);
 int  gs_thread_sync_timeout(unsigned ms);
 void gs_thread_put_gif(int path, const qword *q, u32 nq);
 void gs_thread_put_dma(int begin);
-void gs_thread_hold(void);      /* the GS worker stops between two entries (the vblank's picture), the queue fills on */
+unsigned gs_thread_hold(void);  /* the GS worker stops between two entries (the vblank's picture), the queue fills on;
+                                 * returns the last frame mark it had drawn up to */
 void gs_thread_release(void);
+void gs_thread_mark(void);      /* the queue's end as the frame's end (sceGsSyncPath) */
+unsigned gs_thread_marks(void); /* how many so far */
+extern unsigned gfx_shown_mark; /* gfx.c: the frame mark drawn by the vblank's hold (a new picture only after a new one) */
 /* vif_thread.c: VIF1 and the VU1 programs on a worker (with the GS worker, the game) */
 extern int vif_thread_on;
 extern double gfx_t_vif_wait;
