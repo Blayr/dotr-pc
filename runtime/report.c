@@ -3,7 +3,7 @@
  *
  *   - a flight recorder: the last ~60 s of events in memory (every log line, game-mode changes, duel start/end, one
  *     timing line per field), written out only in a report;
- *   - Reports\<time>-<kind>\ next to the exe on a crash, a watchdog hang, F12 in the window or the pad's right stick
+ *   - Reports\<time>-<kind>\ next to the exe on a crash, a watchdog hang, F12 in the window or L3 + R3 clicked together on the pad
  *     pushed LEFT: REPORT.txt (a plain-English first line, the game state, the call path for crashes/hangs, the last
  *     60 s), picture.png and the GS capture (lane C's gfx_save_picture / gfx_capture_to / gfx_capture_now); the
  *     newest 20 report folders are kept;
@@ -651,7 +651,7 @@ static void report_make(const char *kind, const char *why, const char *callpath,
     InterlockedExchange(&g_in_report, 0);
 }
 
-/* F12 (lane C calls it on the game thread) and the right stick pushed left (runtime/pad.c, the game thread):
+/* F12 (lane C calls it on the game thread) and L3 + R3 together (runtime/pad.c, the game thread):
  * at most one every 3 seconds */
 static void manual(const char *kind, const char *why)
 {
@@ -661,7 +661,7 @@ static void manual(const char *kind, const char *why)
     report_make(kind, why, NULL, 1, 1);
 }
 static void on_f12(void) { manual("F12", "F12 pressed"); }
-void report_stick(void) { manual("stick", "The right stick pushed left"); }
+void report_stick(void) { manual("pad", "L3 and R3 pressed together"); }
 
 /* runtime/crash.c: on the crashing thread; the call path lines are in the recorder already */
 /* runtime/boardwatch.c: a report of something the game did wrong, from the game thread at a vblank */

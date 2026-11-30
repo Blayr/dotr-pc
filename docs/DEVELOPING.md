@@ -69,7 +69,7 @@ King Rex: 43-46 ms) are CPU-bound, mostly VU1 (up to 61 ms in a frame); the GPU 
 ## Logs and reports
 
 - `DotR-PC.log` next to the exe (the current session) and `Logs\DotR-PC-<time>.log` (the last 20 sessions).
-- `Reports\<time>-<kind>\` (the last 20): made by a crash, a hang, F12 in the window or the pad's right stick pushed
+- `Reports\<time>-<kind>\` (the last 20): made by a crash, a hang, F12 in the window or L3 + R3 clicked together on the pad
   left. `REPORT.txt` starts with a plain sentence (what the game was doing, names read from the player's disc), then
   the game state, the call path for crashes and hangs, the last 60 seconds of events; plus `picture.png` and a GS
   capture (`gs-capture.gcap` / `gs-state.gcap`), which `gfxreplay` replays.

@@ -16,12 +16,12 @@ Controls
     Q / W = L1 / R1, E / R = L2 / R2, Enter = Start, right Shift = Select.
   In a duel: Circle opens your hand, Cross selects and confirms, Start ends your turn.
   Alt+Enter or F11: full screen on and off.
-  F12 (or push the controller's right stick to the LEFT): "something looks wrong here". See "Reporting a
+  F12 (or click both of the controller's sticks in together, L3 + R3): "something looks wrong here". See "Reporting a
     problem" below.
   Close the window to quit.
 
 Reporting a problem
-  When something looks wrong, press F12 (or push the right stick LEFT) right away. A folder appears in
+  When something looks wrong, press F12 (or click L3 + R3 together) right away. A folder appears in
   "Reports" in this folder, with a picture and what the game was doing in the last minute. Send that folder to
   whoever gave you the game. If the game crashes or freezes, it makes such a folder by itself.
   Every session also keeps its log in the "Logs" folder (the last 20).

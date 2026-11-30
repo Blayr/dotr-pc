@@ -190,10 +190,16 @@ int rt_pad_read(int port, unsigned char *buf)
             /* hold to fast-forward: Tab, or the right stick pushed right (the game never reads that axis) */
             rt_fast_forward = (gfx_window_focused() && (GetAsyncKeyState(VK_TAB) & 0x8000)) || axes[0] >= 0xE0;
 #endif
-            {   /* the right stick pushed LEFT (the game never reads that axis): "report this moment" (runtime/report.c) */
+            {   /* L3 and R3 clicked together: "report this moment" (runtime/report.c). The game checks R3 alone (deck
+                 * building) and L3 or R3 (trading) but never both at once; while both are held it sees neither. (This
+                 * was the right stick pushed left, which a player moving the stick could set off by accident.) */
                 static int held;
                 void report_stick(void);
-                if (axes[0] <= 0x20 && pad) { if (!held) report_stick(); held = 1; } else held = 0;
+                if ((b & (B_L3 | B_R3)) == (B_L3 | B_R3)) {
+                    if (!held) report_stick();
+                    held = 1;
+                    b &= ~(B_L3 | B_R3);
+                } else held = 0;
             }
         }
         else if (!pad) return 0;
