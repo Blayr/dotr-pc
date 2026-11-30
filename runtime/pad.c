@@ -33,6 +33,15 @@ static int xtried;
 
 static struct { unsigned frame, buttons; } *script;
 static int script_n, script_cap, script_on;
+static int script_release;   /* rt_pad_script_release: after its last entry, the controller again (--scenario) */
+
+void rt_pad_script_release(void) { script_release = 1; }
+
+/* the old-format script still drives port 0 (a release script hands back after its last entry) */
+static int script_driving(void)
+{
+    return script_on && !(script_release && script_n && rt_vblanks() > script[script_n - 1].frame + 1);
+}
 
 /* "cross+up" -> button bits; "-" -> none */
 static unsigned buttons_of(const char *buttons)
@@ -160,8 +169,8 @@ int rt_pad_read(int port, unsigned char *buf)
         b = buttons_of(bot);                 /* a bot duel's scripted player (runtime/botduel.c) */
     } else if (rt_pad_script_buttons(port, &b)) {
         /* --pad-script / --pad-script2 (runtime/padscript.c); a bot duel's own presses (Start for the movie) too */
-        if (port == 0 && script_on) b |= script_buttons();
-    } else if (script_on) {
+        if (port == 0 && script_driving()) b |= script_buttons();
+    } else if (script_driving()) {
         if (port != 0) return 0;
         b = script_buttons();
     } else {

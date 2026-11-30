@@ -1,0 +1,6 @@
+# Fusion from the hand: the opening hand holds Baby Dragon + Time Wizard (-> Thousand Dragon) and
+# Baby Dragon + Mystical Elf (-> Blackland Fire Dragon), plus a power-up for the preview.
+# Check: the hand badges, the result line with stats, the result card violet right after the swirl, violet on the board.
+seed 7
+decks 48 49
+deck 0 Baby_Dragon Time_Wizard Mystical_Elf Feral_Imp Legendary_Sword

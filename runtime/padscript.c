@@ -8,7 +8,7 @@
  *   wait <n>                     n fields
  *   wait mode <m>                until the game mode (SzGame_GetMode: 1 duel, 10 title, -1 developer menu ...) is m
  *   wait dialog | wait nodialog  until a dialog/story text window is (not) on screen
- *   wait turn me                 until it is this port's side's turn in a duel (port 0 = side 0)
+ *   wait turn me                 until it is this port's side's turn in a duel (the side the pad plays)
  *   press <buttons> until mode <m>   press again and again (6 on, 6 off) until the mode is m
  *   log <text>                   a line in DotR-PC.log
  *   end                          stop the run (exit 0)
@@ -65,10 +65,14 @@ static int game_mode(void) { return (int)SzGame_GetMode(0); }
 static int game_mode(void) { return 0; }
 #endif
 
+/* this port's side: the one the pad plays (duel state +0x33C per side: 100 + port), else side = port */
 static int my_turn(int port)
 {
     volatile uint8_t *owner = (volatile uint8_t *)(uintptr_t)(0x00317490u + 0xD54);
-    return game_mode() == 1 && *owner == (uint8_t)port;
+    int side = port, s;
+    for (s = 0; s < 2; s++)
+        if (*(volatile uint8_t *)(uintptr_t)(0x00317490u + (uint32_t)s * 0x350u + 0x33C) == 100 + port) side = s;
+    return game_mode() == 1 && *owner == (uint8_t)side;
 }
 
 static cmd_t *add(prog_t *p, int op, int line)

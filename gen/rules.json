@@ -313,6 +313,12 @@
    "new": "s32 SzDuel_InqHandPhase(s32 player) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"init\", -1, 0, 0, 0); }   /* experiments */\n"
   },
   {
+   "file": "duel_szduel_state.c",
+   "why": "--scenario (runtime/scenario.c): the scenario's cards go on top of the deck before the first draw",
+   "old": "    side = DUEL_PLAYER(player);\n    card = side->deck.cards[0];\n",
+   "new": "    { void rt_scn_deck(int player); rt_scn_deck(player); }   /* --scenario: the file's cards on top first */\n    side = DUEL_PLAYER(player);\n    card = side->deck.cards[0];\n"
+  },
+  {
    "file": "rules_ta_effects_2.c",
    "why": "experiments: a field fusion's result shows violet while the fusion plays out (before it is a unit)",
    "old": "        } else {\n            TaEffect_LoadModule((void *)(state), (s16)(0x258), ID);\n        }\n        return 1;\n",

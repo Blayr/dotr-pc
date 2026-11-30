@@ -48,6 +48,21 @@ Environment variables for digging (all `DOTR_*`; grep `getenv` for the full list
 write watch on PS2 memory, logs each writer), `DOTR_REPORT_AT=<field>` / `DOTR_CRASH_AT=<field>` (test report /
 crash), `DOTR_GAME_PROFILE`, `DOTR_GS_CENSUS`, `DOTR_TRACE_GFX`, `DOTR_SND_TRACE`, `DOTR_IOP_TRACE`, `DOTR_FP_TRACE`.
 
+## Duel scenarios
+
+`--scenario <file>` boots straight into a duel set up from a text file (`scenarios/*.txt`; format at the top of
+`runtime/scenario.c`): the board's units (face up/down, attack/defence, "fused"), the top of each deck (the first five:
+the opening hand), life points, the human seat (`human 0|1|none`, pad 0: the controller in a window, or
+`--pad-script`), the board cursor and camera. Cards by number or name (`Blue-Eyes_White_Dragon`; a `#` starts a
+comment, so `#1` names need the number). The log lists what was put where, the hands, and the fusions possible among
+side 0's scenario cards. Pacing is normal (no `--fast`), so a window shows it as played:
+
+    DotR_GUI.exe --scenario scenarios\full_board.txt
+    DotR.exe --boot --headless --scenario scenarios\fusion_hand.txt --pad-script my.txt --shots 60
+
+On the board only the leaders and the unit under the cursor (picked up, moving) show their 3D models; the rest lie as
+cards, as in the game.
+
 ## Measuring battle animations
 
 `DOTR_ANIM_SWEEP=<from>-<to>` or `=<n>,<n>,...` with `DOTR_RENDERER=gpu` plays card list entries' battle animations

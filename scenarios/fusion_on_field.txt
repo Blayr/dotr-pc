@@ -1,0 +1,6 @@
+# A hand card laid on a field monster: Baby Dragon is on the board (in front of the leader), Time Wizard is in the
+# hand. Lay Time Wizard on Baby Dragon's cell -> Thousand Dragon (the case that once stayed gold).
+seed 7
+decks 48 49
+unit 0 Baby_Dragon 3 5
+deck 0 Time_Wizard Mystical_Elf Feral_Imp Celtic_Guardian Kuriboh

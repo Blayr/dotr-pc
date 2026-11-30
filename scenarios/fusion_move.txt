@@ -1,0 +1,8 @@
+# Two field monsters moved together: Baby Dragon and Time Wizard stand side by side; move one onto the other
+# -> Thousand Dragon.
+seed 7
+decks 48 49
+unit 0 Baby_Dragon 3 5
+unit 0 Time_Wizard 4 5
+cursor 3 5
+deck 0 Celtic_Guardian Kuriboh Feral_Imp Mystical_Elf Larvae_Moth

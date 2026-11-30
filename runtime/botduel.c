@@ -51,7 +51,11 @@ static int g_trace;
 static int g_auto = -2;     /* --auto-duel [id] (dev builds): -2 off, -1 each human seat plays as the opponent's AI, else that AI */
 static unsigned long long g_cpu_start, g_wall_start;   /* the game thread's CPU time (us) and GetTickCount64 (ms) at the duel start */
 unsigned long long rt_game_cpu_us(void);   /* runtime/crash.c */
-static int g_pad0;          /* --bot-pad0: side 0 played through pad 0 by the script below instead of the game's AI */
+static int g_pad0;          /* --bot-pad0: side 0 played through pad 0 by the script below instead of the game's AI;
+                             * 2: a plain human seat (--scenario: the controller or --pad-script plays it) */
+static int g_hside;         /* the human seat's side (--bot-pad0: 0; --scenario: "human <side>") */
+int rt_scn_load(const wchar_t *path, unsigned long long *seed, int deck[2], int duelist[2], int *map, int *human);
+void rt_scn_tick(void);   /* runtime/scenario.c */
 
 static uint64_t state_hash(void)
 {
@@ -103,7 +107,7 @@ static void check(void)
     int s;
     for (s = 0; s < 2; s++) {
         if (LP(s) > 9999) { char m[96]; snprintf(m, sizeof m, "impossible: side %d has %u life points", s, LP(s)); stop(6, m); }
-        if (KIND(s) >= 0x20 && !(s == 0 && g_pad0 && KIND(s) == 100)) {
+        if (KIND(s) >= 0x20 && !(s == g_hside && g_pad0 && KIND(s) == 100)) {
             char m[96]; snprintf(m, sizeof m, "impossible: side %d has kind %u", s, KIND(s)); stop(6, m);
         }
     }
@@ -125,7 +129,7 @@ int rt_bot_pad(char *buttons, int size)
     static int last_owner = -1, step;
     static unsigned next_frame;
     unsigned now = rt_vblanks();
-    if (!g_on || !g_pad0 || !g_started || g_auto != -2) return 0;
+    if (!g_on || g_pad0 != 1 || !g_started || g_auto != -2) return 0;
     if (OWNER != last_owner) { last_owner = OWNER; step = 0; next_frame = now + 60; }
     snprintf(buttons, size, "-");
     if (OWNER != 0 || now < next_frame) return 1;
@@ -145,6 +149,7 @@ static void bot_vblank(void)
         if (now > START_FRAMES) stop(7, "the duel never started");
         return;
     }
+    rt_scn_tick();
     /* SzDuel_Act state 0x54.. is the end sequence; its result screen (0x5C) waits for a human's button, which a
      * computer-vs-computer duel never gives: the result is final here */
     if (*(volatile uint8_t *)(uintptr_t)(DUEL + 0xD57) >= 0x54) { rt_bot_duel_end(WINNER, REASON); return; }
@@ -168,9 +173,9 @@ static void bot_vblank(void)
             const char *d = getenv("DOTR_BOT_DUMP");
             if (d && *d == '2') dump_state();
         }
-    } else if (now - g_last_turn_frame > HANG_FRAMES) {
+    } else if (now - g_last_turn_frame > HANG_FRAMES && g_pad0 != 2) {   /* a person may take their time */
         stop(5, "hang: no new turn for 20 game minutes");
-    } else if (g_trace && (now - g_start_frame) % 300 == 0) {
+    } else if (g_trace && (now - g_start_frame) % (g_pad0 == 2 ? 60 : 300) == 0) {
         /* --bot-trace: where a slow turn is (SzDuel_Act state +0xD57, the duel's sub-step words +0xC5C/+0xC60) */
         out("  frame %6u  act %3u  owner %u  first %u  kinds %u %u  c5c %x  c60 %x  lp %4u %4u  hash %016llx", now,
             *(volatile uint8_t *)(uintptr_t)(DUEL + 0xD57), OWNER, *(volatile uint8_t *)(uintptr_t)(DUEL + 0xD52),
@@ -195,6 +200,30 @@ int rt_bot_setup(const wchar_t *cmd)
         }
     }
 #endif
+    if ((p = wcsstr(cmd, L"--scenario ")) != NULL) {   /* a bot duel set up from a file (runtime/scenario.c) */
+        int n = 0, human = 0;
+        wchar_t file[MAX_PATH];
+        p += 11;
+        while (*p == L' ') p++;
+        if (*p == L'"') { p++; while (p[n] && p[n] != L'"' && n < MAX_PATH - 1) n++; }
+        else { while (p[n] && p[n] != L' ' && n < MAX_PATH - 1) n++; }
+        wcsncpy(file, p, n);
+        file[n] = 0;
+        g_seed = 1;
+        if (!rt_scn_load(file, &g_seed, g_const, g_duelist, &g_map, &human)) return 0;
+        if (g_const[0] > 50 || g_const[1] > 50) { con_printf("DotR-PC: scenario decks are 0..50\n"); return 0; }
+        g_pad0 = human >= 0 ? 2 : 0;
+        g_hside = human >= 0 ? human : 0;
+        g_trace = wcsstr(cmd, L"--bot-trace") != NULL;
+        g_on = 1;
+        swprintf(path, MAX_PATH, L"scenario.log");
+        g_log = _wfopen(path, L"w");
+        rt_pad_script_add(600, "start");   /* past the opening movie, as below; then the controller plays */
+        rt_pad_script_add(606, "-");
+        { void rt_pad_script_release(void); rt_pad_script_release(); }
+        rt_on_vblank(bot_vblank);
+        return 1;
+    }
     if (!p) return 1;
     g_on = 1;
     g_seed = _wcstoui64(p + 11, NULL, 0);
@@ -274,6 +303,9 @@ void rt_bot_duel_start(void)
     }
 }
 
+/* hle/botduel.c: the human seat's side for the menu numbers (--scenario only: --bot-pad0 keeps its computer entry) */
+int rt_bot_human_side(void) { return g_on && g_pad0 == 2 ? g_hside : -1; }
+
 /* a side's kind for SzDuel_SetPlayer: in a bot duel a human side (pad 0/1) becomes the computer */
 int rt_bot_kind(int side, int kind, int other)
 {
@@ -284,11 +316,11 @@ int rt_bot_kind(int side, int kind, int other)
         hw_log(2, "auto-duel: side %d (pad %d) plays as computer %d", side, kind - 100, k);
         return k;
     }
-    if (side == 0 && g_pad0 && g_auto == -2) {
-        out("side 0: kind %d -> pad 0 (scripted)", kind);
+    if (side == g_hside && g_pad0 && g_auto == -2) {
+        out("side %d: kind %d -> pad 0 (%s)", side, kind, g_pad0 == 2 ? "a person or --pad-script" : "scripted");
         return 100;
     }
-    if (side == 0 && g_pad0) {                  /* --auto-duel test: a human seat, which --auto-duel hands to the AI */
+    if (side == g_hside && g_pad0) {           /* --auto-duel test: a human seat, which --auto-duel hands to the AI */
         k = g_auto >= 0 ? g_auto : other < 0x20 ? other : 0;
         out("side 0: kind %d -> pad 0 -> auto-duel computer %d", kind, k);
         return k;
