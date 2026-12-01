@@ -313,6 +313,21 @@ static void rule_probe(int card, char *out, int cap)
     out[0] = 0;
     if (!test_unit || !card_effect(card, 2, &code, &param)) return;
     cls = (int)(code >> 8);
+    if (card == 0x2A3) {   /* Shapesnatch: its stats are the leaders' (Ta_GetParamOfs, by card number, not by the rule) */
+        extern int TaUtil_GetUnitAP(int side, int id, int x, int z), TaUtil_GetUnitDP(int side, int id, int x, int z);
+        extern int SzDuel_GetUnitAP(int side, int id, int k), SzDuel_GetUnitDP(int side, int id, int k);
+        const uint8_t *ci = (const uint8_t *)SzDuel_GetCardConstInfo(card);
+        int sl = test_unit[0x45], x = test_unit[0x40], z = test_unit[0x41], ad, dd, aa, da;
+        uint8_t st = test_unit[0x57];
+        ad = TaUtil_GetUnitAP(0, sl, x, z); dd = TaUtil_GetUnitDP(0, sl, x, z);
+        test_unit[0x57] = (uint8_t)(st & ~0x28);   /* in attack position */
+        aa = TaUtil_GetUnitAP(0, sl, x, z); da = TaUtil_GetUnitDP(0, sl, x, z);
+        test_unit[0x57] = st;
+        snprintf(out, cap, "stats: card %d/%d; attack position %d/%d, defence position %d/%d; leaders: own %d/%d, enemy %d/%d",
+                 *(const uint16_t *)(ci + 8) & 0x1FFF, *(const uint16_t *)(ci + 10) & 0x1FFF, aa, da, ad, dd,
+                 SzDuel_GetUnitAP(0, 0, 1), SzDuel_GetUnitDP(0, 0, 1), SzDuel_GetUnitAP(1, 0, 1), SzDuel_GetUnitDP(1, 0, 1));
+        return;
+    }
     if (rule_answers(cls, on, sizeof on) < 0) {
         snprintf(out, cap, cls == 0x52 ? "rule: class 0x52, which no game code reads" : "rule: class 0x%x, no question for it", cls);
         return;

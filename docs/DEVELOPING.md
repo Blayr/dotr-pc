@@ -114,7 +114,8 @@ the function that reads it) with the rule on and again blanked, column vs_withou
 change the answer (spellbinding chains, Lord of D.'s resistance, Celtic Guardian against take-control, the heal/burn
 changes, movement range, summon power, Tainted Wisdom's attribute display, Timeater and Ancient Jar on the end-phase
 countdown, Maha Vailo's power-up bonus, Temple of Skulls, Ancient Tree). Shapesnatch's rule class (0x52) is read by no
-game code, in the decompilation or the PS2 binary: it does nothing in the original either. Passive entries are
+code; its stat copy is keyed on its card number instead (Ta_GetParamOfs, 0x2A3), checked directly: the enemy leader's
+stats in attack position, its own leader's in defence position. Passive entries are
 listed, not run. Median frame 15 ms; the worst single frames, 57-72 ms, come and go between runs. Cards are judged by
 their effect entries in the game's tables, not their English text (Barrel Dragon's text does not match what it does).
 
