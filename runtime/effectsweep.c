@@ -71,13 +71,13 @@ extern volatile unsigned vu1_interp_runs;
 #define NCARDS      0x356
 
 enum { K_NONE, K_FLIP, K_MAGIC, K_RITUAL, K_POWERUP, K_TRAP, K_FLIP_BATTLE, K_ATTACK, K_NATURAL, K_DESTROY, K_PASSIVE,
-       K_CONTINUOUS };
+       K_CONTINUOUS, K_PROBE };
 static const char *kname[] = { "-", "flip", "magic", "ritual", "power-up", "trap", "flip-battle", "attack", "nature",
-                               "destroyed", "passive", "continuous" };
+                               "destroyed", "passive", "continuous", "continuous-probe" };
 /* the monster effect slot each kind tests (SzDuel_InitCardInfo's five entries): 0 in battle (Manage_AtkEfc), 1 passive
  * (trap-proof and the like), 2 every standby phase (Ta_Do_StandbyPhase), 3 when flipped (Ta_Open, Ta_FinishMove), 4
  * when destroyed (Ta_Manage_DestructionEfc) */
-static int slot_of(int k) { return k == K_FLIP || k == K_FLIP_BATTLE ? 3 : k == K_NATURAL || k == K_CONTINUOUS ? 2 : k == K_DESTROY ? 4 : k == K_PASSIVE ? 1 : 0; }
+static int slot_of(int k) { return k == K_FLIP || k == K_FLIP_BATTLE ? 3 : k == K_NATURAL || k == K_CONTINUOUS || k == K_PROBE ? 2 : k == K_DESTROY ? 4 : k == K_PASSIVE ? 1 : 0; }
 
 /* the card's effect entry (code, param) in slot k; 0 when it has none */
 static int card_effect(int card, int k, uint32_t *code, uint32_t *param)
@@ -94,6 +94,23 @@ static int card_effect(int card, int k, uint32_t *code, uint32_t *param)
     *code = e[0]; *param = e[1];
     return 1;
 }
+
+/* the event a standing rule (slot-2 class = the key Ta_SearchUncTypeNaturalEffectUser looks it up by) is checked at,
+ * staged with it face up: M magic opened (Ta_Open, Ta_Do_Magic, Ta_IsResistAll: Dark Hole), E a power-up equipped
+ * (Ta_GetEnchantOfs: Legendary Sword onto it), T an attack into a trap (Chk_TrapA, Ta_GetActiveTrapBUnit: Mirror Force),
+ * S the standby phase, X the end phase (not run: it ends the turn) */
+static int probe_of(int cls)
+{
+    switch (cls) {
+    case 0xB: case 0xE: case 0x11: case 0x39: case 0x4C: return 'M';
+    case 0x34: return 'E';
+    case 0xF: return 'T';
+    case 0x47: case 0x55: return 'X';
+    }
+    return 'S';
+}
+static int probe;            /* this entry's (K_PROBE) */
+static uint8_t *probe_unit;
 
 static int card_kind_raw(int card)   /* the card's kind >> 5 (0 a monster), -1 none */
 {
@@ -355,6 +372,7 @@ void effectsweep_tick(void)
                                         kk = K_CONTINUOUS;
                                 }
                                 ent[nent].card = (short)card; ent[nent++].kind = (short)kk;
+                                if (kk == K_CONTINUOUS) { ent[nent].card = (short)card; ent[nent++].kind = K_PROBE; }   /* its event */
                             }
                     } else if ((k = card_kind(card)) != K_NONE) { ent[nent].card = (short)card; ent[nent++].kind = (short)k; }
                 }
@@ -395,6 +413,12 @@ void effectsweep_tick(void)
             if (++ci_ >= nent) { st = S_DONE; return; }
             kind = ent[ci_].kind;
             if (kind == K_PASSIVE) { measure_reset(); neffects = 0; write_line("not-run"); continue; }   /* nothing sets it off alone */
+            if (kind == K_PROBE) {
+                uint32_t c = 0, q = 0;
+                card_effect(ent[ci_].card, 2, &c, &q);
+                probe = probe_of((int)(c >> 8));
+                if (probe == 'X') { measure_reset(); neffects = 0; write_line("not-run"); continue; }
+            }
             break;
         }
         ntrib = 0;
@@ -551,11 +575,18 @@ void effectsweep_tick(void)
             }
             test_unit[0x42] = (uint8_t)tx; test_unit[0x43] = (uint8_t)tz;
             SzDuel_SetPlayerCur(0, tx, tz);
-            if (kind == K_ATTACK || kind == K_NATURAL || kind == K_DESTROY || kind == K_CONTINUOUS) {   /* face up (slot 2: in defence too) */
+            if (kind == K_ATTACK || kind == K_NATURAL || kind == K_DESTROY || kind == K_CONTINUOUS || kind == K_PROBE) {   /* face up (slot 2: in defence too) */
                 TaUtil_DoOpen(0, test_unit[0x45], 1);
                 test_unit[0x54] = 0;
                 test_unit[0x56] = (uint8_t)((test_unit[0x56] & ~0x30) | 0x10);
-                if (kind == K_NATURAL || kind == K_CONTINUOUS) { test_unit[0x57] |= 0x28; test_unit[0x55] = 255; }
+                if (kind == K_NATURAL || kind == K_CONTINUOUS || kind == K_PROBE) { test_unit[0x57] |= 0x28; test_unit[0x55] = 255; }
+            }
+            probe_unit = NULL;
+            if (kind == K_PROBE && (probe == 'M' || probe == 'E' || probe == 'T')) {   /* the probe's card */
+                int pc = probe == 'M' ? 699 : probe == 'E' ? 752 : 827, ps = probe == 'T', px = probe == 'T' ? TRAP_X : 2, pz = probe == 'T' ? TRAP_Z : 5;
+                if (SzDuel_GetMapUnitID(px, pz) >= 0) px = 1;
+                probe_unit = (uint8_t *)SzDuel_AddUnit(ps, px, pz, pc, 0);
+                if (probe_unit) { probe_unit[0x42] = (uint8_t)px; probe_unit[0x43] = (uint8_t)pz; }
             }
         }
         wait = 0;
@@ -581,7 +612,31 @@ void effectsweep_tick(void)
         neffects = 0;
         presses = 0;
         D8(0xD66) &= (uint8_t)~0x14;   /* F66 b2, b4 */
-        if (kind == K_CONTINUOUS) {
+        if (kind == K_PROBE) {
+            if (probe == 'S') D32(0xC60) = 32u << 16;   /* the standby phase, as nature effects */
+            else if (probe == 'M' && probe_unit) {      /* Dark Hole opened in place, as a player does */
+                D8(0xD55) = 0; D8(0xD56) = probe_unit[0x45];
+                D32(0x6C8) = (uint32_t)(uintptr_t)probe_unit;
+                probe_unit[0x57] |= 0x04;
+                ACT = 0x38;
+            } else if (probe == 'E' && probe_unit) {    /* Legendary Sword onto it: a move ending on it (state 0x3D) */
+                D8(0xD55) = 0; D8(0xD56) = probe_unit[0x45];
+                D32(0x6C8) = (uint32_t)(uintptr_t)probe_unit; D32(0x6CC) = (uint32_t)(uintptr_t)test_unit;
+                D8(0xD5B) = 0; D8(0xD59) = 1; D8(0xCCB) = test_unit[0x40]; D8(0xCFC) = test_unit[0x41];
+                ACT = 0x3D;
+            } else if (probe == 'T' && made[B_ATTACKER] && made[B_DEFENDER]) {   /* side 0 attacks next to Mirror Force */
+                extern int Chk_TrapA(int side, int id, int x, int z, void *info, int phase);
+                extern int Ta_FinishMove(int side, int id, int x, int z, void *info, int phase);
+                uint8_t *mv = made[B_ATTACKER], *tg = made[B_DEFENDER];
+                uint32_t v;
+                D8(0xD55) = 0; D8(0xD56) = mv[0x45];
+                D32(0x6C8) = (uint32_t)(uintptr_t)mv; D32(0x6CC) = (uint32_t)(uintptr_t)tg;
+                D8(0xD5B) = 0; D8(0xD59) = 1; D8(0xCCB) = tg[0x40]; D8(0xCFC) = tg[0x41];
+                v = (uint32_t)Chk_TrapA(0, mv[0x45], tg[0x40], tg[0x41], (void *)(uintptr_t)(DUEL + 0x6E8), 0);
+                if (v) D32(0xC70) = v;
+                else D32(0xC64) = (uint32_t)Ta_FinishMove(0, mv[0x45], tg[0x40], tg[0x41], (void *)(uintptr_t)(DUEL + 0xC40), 0);
+            }
+        } else if (kind == K_CONTINUOUS) {
             /* nothing to set off: it stands while the card is face up; what it changed is measured as the board settles */
         } else if (kind == K_NATURAL) {
             /* the standby phase from its unit walk (Ta_Do_StandbyPhase step 32 on: the turn owner's face-up defence-mode
