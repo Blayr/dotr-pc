@@ -1,0 +1,628 @@
+/* vu1hle.h - the game's VU1 draw methods done in plain C instead of running the microprogram (included by vu1.c).
+ *
+ * The game has one VU1 program: a dispatcher at micro address 0 jumps to the draw method in VU memory word 0
+ * (RhVu1Mac_ChangeDrawMethod). docs/NATIVE_GFX.md reads the methods; this file does method 0x030 (transform,
+ * directional light colour over an ambient, fog, perspective texture coordinates) with the same arithmetic as the
+ * VU (round toward zero, flush to zero: the run's SSE mode, the same operations in the same order), so its output is
+ * bit-identical to the interpreter's. Anything outside what it handles (the skinned loop, batches of fewer than two
+ * vertices, any value at or beyond FLT_MAX, an Inf/NaN/denormal input) is left to the interpreter: nothing is
+ * written until the whole run has been worked out.
+ *
+ *   DOTR_VU1HLE=0       off (the interpreter / translated microprogram for everything)
+ *   DOTR_VU1HLE=verify  every run both ways from the same state: VU memory, the GIF packet, the carried matrix
+ *                       registers and the end pc must match; differences are logged (the first 20 in detail)
+ *
+ * State a method leaves for later runs: the matrices (vf24-30, vf16-19: a batch header of 0x7FFF reuses them) and
+ * the end pc (the E bit's delay slot branches to 0, so MSCNT restarts at the dispatcher). Temporaries are not kept;
+ * no method reads one before writing it.
+ */
+#ifndef DOTR_VU1HLE_H
+#define DOTR_VU1HLE_H
+
+static int hle_mode = -1;          /* 0 off, 1 on, 2 verify */
+/* hle_runs, hle_declined: vu1.c (the stats line) */
+
+#define HLE_MAXQ 1024
+static u32 hle_waddr[HLE_MAXQ];    /* the run's memory writes, committed at the end */
+static vu_vec hle_wval[HLE_MAXQ];
+static int hle_nw;
+#define DECLINE(r) do { hle_why[r]++; return 0; } while (0)
+
+static __forceinline __m128 h_ld(u32 q) { return _mm_loadu_ps((const float *)(vu1.mem + ((q * 16u) & (VU1_MEM_BYTES - 1)))); }
+static __forceinline __m128i h_ldi(u32 q) { return _mm_loadu_si128((const __m128i *)(vu1.mem + ((q * 16u) & (VU1_MEM_BYTES - 1)))); }
+static __forceinline __m128 h_bc(__m128 v, int i)
+{
+    switch (i) {
+    case 0: return _mm_shuffle_ps(v, v, 0x00);
+    case 1: return _mm_shuffle_ps(v, v, 0x55);
+    case 2: return _mm_shuffle_ps(v, v, 0xAA);
+    default: return _mm_shuffle_ps(v, v, 0xFF);
+    }
+}
+/* lanes (bit 0 = x) at or beyond FLT_MAX, NaN included: such a run goes to the interpreter (its exact path) */
+static __forceinline int h_big(__m128 v) { return _mm_movemask_ps(_mm_castsi128_ps(big4(v))); }
+/* lanes holding a denormal, Inf or NaN (an input the interpreter would clamp with vf_in) */
+static __forceinline int h_odd(__m128 v)
+{
+    __m128i e = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7F800000));
+    __m128i m = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7FFFFFFF));
+    __m128i inf = _mm_cmpeq_epi32(e, _mm_set1_epi32(0x7F800000));
+    __m128i den = _mm_andnot_si128(_mm_cmpeq_epi32(m, _mm_setzero_si128()), _mm_cmpeq_epi32(e, _mm_setzero_si128()));
+    return _mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(inf, den)));
+}
+/* MAX / MINI on ordinary values: fs's bits when the comparison holds (ties included), else ft's */
+static __forceinline __m128 h_max(__m128 a, __m128 b) { __m128 m = _mm_cmpge_ps(a, b); return _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)); }
+static __forceinline __m128 h_min(__m128 a, __m128 b) { __m128 m = _mm_cmple_ps(a, b); return _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)); }
+/* FTOI0/4: as the interpreter's (vf_in, scale, truncate, saturate at 2^31) */
+static __forceinline __m128i h_ftoi(__m128 v, float sc)
+{
+    __m128 x = _mm_mul_ps(vf_in4_exact(_mm_castps_si128(v)), _mm_set1_ps(sc));
+    __m128i r = _mm_cvttps_epi32(x), big = _mm_castps_si128(_mm_cmpge_ps(x, _mm_set1_ps(2147483648.0f)));
+    return _mm_or_si128(_mm_andnot_si128(big, r), _mm_and_si128(big, _mm_set1_epi32(0x7FFFFFFF)));
+}
+static __forceinline void h_put(u32 q, __m128i v)
+{
+    hle_waddr[hle_nw] = q & (VU1_MEM_BYTES / 16 - 1);
+    _mm_storeu_si128((__m128i *)hle_wval[hle_nw].u, v);
+    hle_nw++;
+}
+
+static u32 hle_rgba_w;   /* the colour's alpha word for this run (ftoi0 of vf22.w) */
+
+/* M * (x, y, z, 1) as the VU's MULAx / MADDAy / MADDAz / MADDw: products and sums rounded in that order */
+static __forceinline __m128 h_xform4(__m128 a, __m128 b, __m128 c, __m128 d, __m128 v, int *bad)
+{
+    __m128 r = _mm_mul_ps(a, h_bc(v, 0)), p;
+    *bad |= h_big(r);
+    p = _mm_mul_ps(b, h_bc(v, 1)); *bad |= h_big(p); r = _mm_add_ps(r, p); *bad |= h_big(r);
+    p = _mm_mul_ps(c, h_bc(v, 2)); *bad |= h_big(p); r = _mm_add_ps(r, p); *bad |= h_big(r);
+    p = _mm_mul_ps(d, _mm_set1_ps(1.0f)); *bad |= h_big(p); r = _mm_add_ps(r, p); *bad |= h_big(r);
+    return r;
+}
+static __forceinline __m128 h_xform3(__m128 a, __m128 b, __m128 c, __m128 v, int *bad)   /* MULAx MADDAy MADDz, xyz */
+{
+    __m128 r = _mm_mul_ps(a, h_bc(v, 0)), p;
+    *bad |= h_big(r) & 7;
+    p = _mm_mul_ps(b, h_bc(v, 1)); *bad |= h_big(p) & 7; r = _mm_add_ps(r, p); *bad |= h_big(r) & 7;
+    p = _mm_mul_ps(c, h_bc(v, 2)); *bad |= h_big(p) & 7; r = _mm_add_ps(r, p); *bad |= h_big(r) & 7;
+    return r;
+}
+
+/* The skinned batch of method 0x030: per vertex a qword (ST in x y, the number of influences in z), then per
+ * influence (matrix block address in x, weight 4.12 in y), normal, position. The position and the light-multiplied
+ * normal of each influence, times its weight, are summed in order from zero; then colour = ambient + diffuse *
+ * max(N, 0) (one MADD), clamped; fog, XYZ and STQ as the plain loop. Matrices are reloaded when the address changes
+ * (the first influence of a batch always, unless it is 0x7FFF). Returns 1 done, 0 declined (shape), -1 declined
+ * (a value the VU would clamp). */
+static int hle_skinned(u32 *pin, u32 *pout, u32 cnt, __m128 amb, __m128 dif, __m128 cmax, float fogk, float fogc,
+                       float fogmax, __m128 *m24, __m128 *m25, __m128 *m26, __m128 *m27, __m128 *n28, __m128 *n29,
+                       __m128 *n30)
+{
+    const __m128 zero = _mm_setzero_ps(), one = _mm_set1_ps(1.0f);
+    __m128 l0 = h_ld(63), l1 = h_ld(64), l2 = h_ld(65);
+    u32 in = *pin, out = *pout, last = 0x7FFF, k;
+    int bad = 0;
+    if ((h_odd(l0) | h_odd(l1) | h_odd(l2)) & 7) return -1;
+    if (cnt < 1 || hle_nw + 1 + 3 * (int)cnt > HLE_MAXQ) return 0;
+    h_put(out++, h_ldi(in++));   /* the GIF tag */
+    for (k = 0; k < cnt; k++) {
+        const s32 *vh = (const s32 *)(vu1.mem + (in * 16u & (VU1_MEM_BYTES - 1)));
+        s16 ninf = (s16)(u16)vh[2];
+        __m128 st = _mm_mul_ps(_mm_cvtepi32_ps(_mm_set_epi32(0, 0, vh[1], vh[0])), _mm_set1_ps(1.0f / 4096.0f));
+        __m128 nsum = zero, psum = zero, c, q, f, stq, xyz;
+        float w, fog;
+        int i;
+        if (ninf < 1) return 0;
+        in++;
+        for (i = 0; i < ninf; i++) {
+            const u16 *ih = (const u16 *)(vu1.mem + (in * 16u & (VU1_MEM_BYTES - 1)));
+            u16 mat = ih[0];
+            s32 wraw;
+            __m128 wt, nn, pp, nt, pt;
+            memcpy(&wraw, vu1.mem + ((in * 16u + 4u) & (VU1_MEM_BYTES - 1)), 4);
+            if (mat != last) {
+                __m128 a, b2, c2;
+                last = mat;
+                *m24 = h_ld(mat + 0); *m25 = h_ld(mat + 1); *m26 = h_ld(mat + 2); *m27 = h_ld(mat + 3);
+                a = h_ld(mat + 4); b2 = h_ld(mat + 5); c2 = h_ld(mat + 6);
+                if (((h_odd(*m24) | h_odd(*m25) | h_odd(*m26) | h_odd(*m27)) & 15) || ((h_odd(a) | h_odd(b2) | h_odd(c2)) & 7))
+                    return -1;
+#define LM(src) _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(h_xform3(l0, l1, l2, (src), &bad)), \
+                    _mm_set_epi32(0, -1, -1, -1)), _mm_and_si128(_mm_castps_si128(src), _mm_set_epi32(-1, 0, 0, 0))))
+                *n28 = LM(a); *n29 = LM(b2); *n30 = LM(c2);
+#undef LM
+            }
+            wt = _mm_mul_ps(_mm_cvtepi32_ps(_mm_set1_epi32(wraw)), _mm_set1_ps(1.0f / 4096.0f));
+            nn = _mm_cvtepi32_ps(h_ldi(in + 1));
+            pp = _mm_cvtepi32_ps(h_ldi(in + 2));
+            in += 3;
+            nt = h_xform3(*n28, *n29, *n30, nn, &bad);
+            pt = h_xform4(*m24, *m25, *m26, *m27, pp, &bad);
+            {   /* vf08 += nt * w (xyz matters), vf12 += pt * w (all lanes) */
+                __m128 a = _mm_mul_ps(nt, wt); bad |= h_big(a) & 7; nsum = _mm_add_ps(a, nsum); bad |= h_big(nsum) & 7;
+                a = _mm_mul_ps(pt, wt); bad |= h_big(a); psum = _mm_add_ps(a, psum); bad |= h_big(psum);
+            }
+        }
+        if (bad) return -1;
+        /* colour: ambient * 1 + diffuse * max(N, 0), then at most the maximum */
+        c = h_max(nsum, zero);
+        c = _mm_mul_ps(dif, c); bad |= h_big(c) & 7;
+        c = _mm_add_ps(_mm_mul_ps(amb, one), c); bad |= h_big(c) & 7;
+        c = h_min(c, cmax);
+        w = _mm_cvtss_f32(h_bc(psum, 3));
+        if (w == 0.0f) return 0;
+        q = _mm_div_ps(one, h_bc(psum, 3)); bad |= h_big(q) & 1;
+        {
+            float acc = fogc * 1.0f, pr = fogk * w;
+            f = _mm_sub_ss(_mm_set_ss(acc), _mm_set_ss(pr));
+            bad |= h_big(_mm_set_ss(pr)) & 1; bad |= h_big(f) & 1;
+            f = h_max(f, zero);
+            f = h_min(f, _mm_set_ss(fogmax));
+            fog = _mm_cvtss_f32(f);
+        }
+        xyz = _mm_mul_ps(psum, q); bad |= h_big(xyz) & 7;
+        stq = _mm_mul_ps(_mm_shuffle_ps(st, one, 0x44), q); bad |= h_big(stq) & 7;   /* (s, t, 1) * Q */
+        if (bad) return -1;
+        {
+            u32 wb;
+            memcpy(&wb, &fogmax, 4);
+            stq = _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(stq), _mm_set_epi32(0, -1, -1, -1)),
+                                                _mm_set_epi32((int)wb, 0, 0, 0)));
+            h_put(out++, _mm_castps_si128(stq));
+            h_put(out++, _mm_or_si128(_mm_and_si128(h_ftoi(c, 1.0f), _mm_set_epi32(0, -1, -1, -1)),
+                                      _mm_set_epi32((int)hle_rgba_w, 0, 0, 0)));
+            xyz = _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(xyz), _mm_set_epi32(0, -1, -1, -1)),
+                                                _mm_castps_si128(_mm_set_ps(fog, 0, 0, 0))));
+            h_put(out++, h_ftoi(xyz, 16.0f));
+        }
+    }
+    *pin = in; *pout = out;
+    return 1;
+}
+
+/* Method 0x030 (pairs 0x030-0x0E1). Returns 1 when done (memory written, packet kicked), 0 to leave it to the
+ * interpreter (nothing changed). */
+static int hle_m030(void)
+{
+    const __m128 one = _mm_set1_ps(1.0f), zero = _mm_setzero_ps();
+    __m128 amb, dif, cmax, l0, l1, l2, m24, m25, m26, m27, n28, n29, n30, m16, m17, m18, m19;
+    float fogk, fogc, fogmax;
+    u32 in = vif1.top & 0x3FF, out = (in + 0xE0) & 0x3FF, kick = out, rgba_w, carried = 0, end_pc = 0x09C;
+    int bad = 0;
+
+    hle_nw = 0;
+    {   /* per run: vf21 ambient (xyz * I=1), vf22 diffuse scale (w: the colour's alpha word), vf23 maximum (xyz),
+         * vf21.w = 1 * mem83.z (fog scale), vf23.w = mem83.w (fog bias) */
+        __m128 c83 = h_ld(83);
+        amb = h_ld(60); dif = h_ld(61); cmax = h_ld(62);
+        if ((h_odd(amb) | h_odd(cmax)) & 7) return 0;
+        if (h_odd(dif) & 15) return 0;
+        if (h_odd(c83) & 12) return 0;
+        amb = _mm_mul_ps(amb, one);
+        fogk = _mm_cvtss_f32(_mm_mul_ps(one, h_bc(c83, 2)));   /* vf21.w = vf00.w * vf01.z */
+        fogc = _mm_cvtss_f32(h_bc(c83, 3));
+        rgba_w = (u32)_mm_cvtsi128_si32(_mm_shuffle_epi32(h_ftoi(dif, 1.0f), 0xFF));
+        hle_rgba_w = rgba_w;
+        fogmax = vu1.vf[6].f[3];   /* vf06.w: set once by the init routine (255), never written by the method */
+        if (h_odd(_mm_set1_ps(fogmax)) & 1) return 0;
+    }
+    /* the matrices from the last run (a header of 0x7FFF keeps them) */
+    m24 = _mm_loadu_ps(vu1.vf[24].f); m25 = _mm_loadu_ps(vu1.vf[25].f); m26 = _mm_loadu_ps(vu1.vf[26].f);
+    m27 = _mm_loadu_ps(vu1.vf[27].f); n28 = _mm_loadu_ps(vu1.vf[28].f); n29 = _mm_loadu_ps(vu1.vf[29].f);
+    n30 = _mm_loadu_ps(vu1.vf[30].f); m16 = _mm_loadu_ps(vu1.vf[16].f); m17 = _mm_loadu_ps(vu1.vf[17].f);
+    m18 = _mm_loadu_ps(vu1.vf[18].f); m19 = _mm_loadu_ps(vu1.vf[19].f);
+    for (;;) {
+        const u16 *h = (const u16 *)(vu1.mem + in * 16);
+        u16 x = h[0], mat = h[6];
+        s16 z = (s16)h[4];
+        u32 cnt = x & 0x7FFF, k;
+        if (z < 0) {   /* the skinned loop (pairs 0x09D-0x0E1) */
+            int r = hle_skinned(&in, &out, cnt, amb, dif, cmax, fogk, fogc, fogmax, &m24, &m25, &m26, &m27,
+                                &n28, &n29, &n30);
+            if (r <= 0) DECLINE(r == 0 ? 0 : 3);
+            carried = 1;
+            end_pc = 0x0E1;
+            if (x & 0x8000) break;
+            continue;
+        }
+        end_pc = 0x09C;
+        if (cnt < 2 || hle_nw + 1 + 3 * (int)cnt > HLE_MAXQ) DECLINE(1);       /* short batches */
+        if (mat != 0x7FFF) {   /* a new object: its matrices, the normal matrix times the light-direction matrix */
+            __m128 a, n;
+            l0 = h_ld(63); l1 = h_ld(64); l2 = h_ld(65);
+            m24 = h_ld(mat + 0); m25 = h_ld(mat + 1); m26 = h_ld(mat + 2); m27 = h_ld(mat + 3);
+#define LMUL(dst, src) do { n = (src); \
+                a = _mm_mul_ps(l0, h_bc(n, 0)); bad |= h_big(a) & 7; \
+                { __m128 p = _mm_mul_ps(l1, h_bc(n, 1)); bad |= h_big(p) & 7; a = _mm_add_ps(a, p); bad |= h_big(a) & 7; } \
+                { __m128 p = _mm_mul_ps(l2, h_bc(n, 2)); bad |= h_big(p) & 7; a = _mm_add_ps(a, p); bad |= h_big(a) & 7; } \
+                dst = _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(a), _mm_set_epi32(0, -1, -1, -1)), \
+                                                    _mm_and_si128(_mm_castps_si128(n), _mm_set_epi32(-1, 0, 0, 0)))); } while (0)
+            LMUL(n28, h_ld(mat + 4));
+            LMUL(n29, h_ld(mat + 5));
+            LMUL(n30, h_ld(mat + 6));
+#undef LMUL
+            if (((h_odd(l0) | h_odd(l1) | h_odd(l2)) & 7) || (h_odd(h_ld(mat + 4)) | h_odd(h_ld(mat + 5)) | h_odd(h_ld(mat + 6))) & 7)
+                DECLINE(2);
+            if ((h_odd(m24) | h_odd(m25) | h_odd(m26) | h_odd(m27)) & 15) DECLINE(2);
+            m16 = h_ld(68); m17 = h_ld(69); m18 = h_ld(70); m19 = h_ld(71);
+            carried = 1;
+        }
+        if (bad) DECLINE(3);
+        h_put(out++, h_ldi(in++));   /* the GIF tag (the header qword itself) */
+        for (k = 0; k < cnt; k++) {
+            __m128 st = _mm_mul_ps(_mm_cvtepi32_ps(h_ldi(in)), _mm_set1_ps(1.0f / 4096.0f));
+            __m128 nn = _mm_cvtepi32_ps(h_ldi(in + 1));
+            __m128 pp = _mm_cvtepi32_ps(h_ldi(in + 2));
+            __m128 c, p, v, q, f;
+            float w, fog;
+            in += 3;
+            /* colour: (n28*nx + n29*ny + n30*nz) * diffuse, at least 0, plus ambient, at most the maximum */
+            c = _mm_mul_ps(n28, h_bc(nn, 0)); bad |= h_big(c) & 7;
+            p = _mm_mul_ps(n29, h_bc(nn, 1)); bad |= h_big(p) & 7; c = _mm_add_ps(c, p); bad |= h_big(c) & 7;
+            p = _mm_mul_ps(n30, h_bc(nn, 2)); bad |= h_big(p) & 7; c = _mm_add_ps(c, p); bad |= h_big(c) & 7;
+            c = _mm_mul_ps(c, dif); bad |= h_big(c) & 7;
+            c = h_max(c, zero);
+            c = _mm_add_ps(c, amb); bad |= h_big(c) & 7;
+            c = h_min(c, cmax);
+            /* position: m24*x + m25*y + m26*z + m27*1 */
+            v = _mm_mul_ps(m24, h_bc(pp, 0)); bad |= h_big(v);
+            p = _mm_mul_ps(m25, h_bc(pp, 1)); bad |= h_big(p); v = _mm_add_ps(v, p); bad |= h_big(v);
+            p = _mm_mul_ps(m26, h_bc(pp, 2)); bad |= h_big(p); v = _mm_add_ps(v, p); bad |= h_big(v);
+            p = _mm_mul_ps(m27, one); bad |= h_big(p); v = _mm_add_ps(v, p); bad |= h_big(v);
+            w = _mm_cvtss_f32(h_bc(v, 3));
+            if (w == 0.0f) DECLINE(4);
+            q = _mm_div_ps(one, h_bc(v, 3)); bad |= h_big(q) & 1;
+            /* fog: mem83.w * 1 - mem83.z * w, between 0 and vf06.w */
+            {
+                float acc = fogc * 1.0f, pr = fogk * w;
+                f = _mm_sub_ss(_mm_set_ss(acc), _mm_set_ss(pr));
+                bad |= h_big(_mm_set_ss(pr)) & 1; bad |= h_big(f) & 1;
+                f = h_max(f, zero);
+                f = h_min(f, _mm_set_ss(fogmax));
+                fog = _mm_cvtss_f32(f);
+            }
+            if (bad) DECLINE(3);
+            {
+                __m128 xyz = _mm_mul_ps(v, q);   /* q in every lane: x y z times Q */
+                __m128 xyzf = _mm_castsi128_ps(_mm_or_si128(
+                    _mm_and_si128(_mm_castps_si128(xyz), _mm_set_epi32(0, -1, -1, -1)),
+                    _mm_castps_si128(_mm_set_ps(fog, 0, 0, 0))));
+                /* STQ: (s, t, 1) * Q (vf05 = s t 1 1), w kept from vf06 */
+                __m128 v05 = _mm_shuffle_ps(st, one, 0x44);   /* s t 1 1 */
+                __m128 stq = _mm_mul_ps(v05, q);
+                __m128i rgba = _mm_or_si128(_mm_and_si128(h_ftoi(c, 1.0f), _mm_set_epi32(0, -1, -1, -1)),
+                                            _mm_set_epi32((int)rgba_w, 0, 0, 0));
+                /* w: vf06's, except the second-to-last vertex: the loop's tail stores that one from vf03, whose w is
+                 * still the raw w of the last vertex's ST qword (the last one loaded) */
+                {
+                    u32 wbits;
+                    if (k == cnt - 2) memcpy(&wbits, vu1.mem + ((in * 16u + 12u) & (VU1_MEM_BYTES - 1)), 4);   /* in: past this vertex already */
+                    else memcpy(&wbits, &fogmax, 4);
+                    stq = _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(stq), _mm_set_epi32(0, -1, -1, -1)),
+                                                        _mm_set_epi32((int)wbits, 0, 0, 0)));
+                }
+                bad |= h_big(stq) & 7;
+                bad |= h_big(xyz) & 7;
+                if (bad) DECLINE(3);
+                h_put(out++, _mm_castps_si128(stq));
+                h_put(out++, rgba);
+                h_put(out++, h_ftoi(xyzf, 16.0f));
+            }
+        }
+        if (x & 0x8000) break;   /* the last batch */
+    }
+    /* commit: memory, the carried matrices, the end pc; then the packet */
+    {
+        int i;
+        for (i = 0; i < hle_nw; i++) memcpy(vu1.mem + hle_waddr[i] * 16, hle_wval[i].u, 16);
+    }
+    if (carried) {
+        _mm_storeu_ps(vu1.vf[24].f, m24); _mm_storeu_ps(vu1.vf[25].f, m25); _mm_storeu_ps(vu1.vf[26].f, m26);
+        _mm_storeu_ps(vu1.vf[27].f, m27); _mm_storeu_ps(vu1.vf[28].f, n28); _mm_storeu_ps(vu1.vf[29].f, n29);
+        _mm_storeu_ps(vu1.vf[30].f, n30); _mm_storeu_ps(vu1.vf[16].f, m16); _mm_storeu_ps(vu1.vf[17].f, m17);
+        _mm_storeu_ps(vu1.vf[18].f, m18); _mm_storeu_ps(vu1.vf[19].f, m19);
+    }
+    vu1.vi[2] = 0;      /* both loops end with vi02 = 0 (a later 0x1A4 run's first cull test reads it) */
+    vu1.tpc = end_pc;   /* the pair after the E bit's delay slot (its branch to 0 is not taken), of the last batch's loop */
+    xgkick_at(kick * 16u);
+    return 1;
+}
+
+/* Method 0x1A4 (pairs 0x1A4-0x210): 0x030's colour (as its skinned loop: ambient + diffuse * max(N, 0)) and texture,
+ * with a second matrix (vf16-19) taking the transformed position p2 = M * p to clip space p3 = M2 * p2; Q = 1 / p3.w,
+ * XYZ = p3.xyz * Q, fog from p2.z; the cull test per vertex (outside 1.28 * p3.w in x or y, beyond 3000 in z, or in
+ * front of mem82.z) marks that vertex and the next two with ADC (0x8000 in the F word, sign-extended as MFIR does),
+ * so the strip's triangles through it are not drawn. p2 (w: p3.w) and the ST (float s t, the raw z, the next vertex's
+ * address) are written back over the input, for a second pass. The skinned loop and second passes: interpreter. */
+static int hle_m1a4(void)
+{
+    const __m128 one = _mm_set1_ps(1.0f), zero = _mm_setzero_ps();
+    __m128 amb, dif, cmax, c82, l0, l1, l2, m24, m25, m26, m27, n28, n29, n30, m16, m17, m18, m19;
+    float fogk, fogc, fogmax;
+    u32 in = vif1.top & 0x3FF, out = (in + 0xE0) & 0x3FF, kick = out, rgba_w, carried = 0, w90, clipreg = clip_latest, tag_y = 0;
+    /* what the loop's first cull test of a batch sees (it tests "the vertex before", see below): vf31 (z: p2.z - c82.z,
+     * w: 1.28 * p3.w of the last vertex) and vi02 (that vertex's sign flag), from the registers, then from the batch */
+    vu_vec v31 = vu1.vf[31];
+    u16 vi02 = vu1.vi[2];
+    int bad = 0;
+
+    hle_nw = 0;
+    memcpy(&w90, vu1.mem + 90 * 16, 4);   /* not 0: the clipper (0x35C) runs after the batches */
+    {
+        __m128 c83 = h_ld(83);
+        amb = h_ld(60); dif = h_ld(61); cmax = h_ld(62); c82 = h_ld(82);
+        if ((h_odd(amb) | h_odd(cmax)) & 7) DECLINE(2);
+        if ((h_odd(dif) | h_odd(c82)) & 15) DECLINE(2);
+        if (h_odd(c83) & 12) DECLINE(2);
+        amb = _mm_mul_ps(amb, one);
+        fogk = _mm_cvtss_f32(_mm_mul_ps(one, h_bc(c83, 2)));
+        fogc = _mm_cvtss_f32(h_bc(c83, 3));
+        rgba_w = (u32)_mm_cvtsi128_si32(_mm_shuffle_epi32(h_ftoi(dif, 1.0f), 0xFF));
+        fogmax = vu1.vf[6].f[3];
+        if (h_odd(_mm_set1_ps(fogmax)) & 1) DECLINE(2);
+    }
+    m24 = _mm_loadu_ps(vu1.vf[24].f); m25 = _mm_loadu_ps(vu1.vf[25].f); m26 = _mm_loadu_ps(vu1.vf[26].f);
+    m27 = _mm_loadu_ps(vu1.vf[27].f); n28 = _mm_loadu_ps(vu1.vf[28].f); n29 = _mm_loadu_ps(vu1.vf[29].f);
+    n30 = _mm_loadu_ps(vu1.vf[30].f); m16 = _mm_loadu_ps(vu1.vf[16].f); m17 = _mm_loadu_ps(vu1.vf[17].f);
+    m18 = _mm_loadu_ps(vu1.vf[18].f); m19 = _mm_loadu_ps(vu1.vf[19].f);
+    for (;;) {
+        const u16 *h = (const u16 *)(vu1.mem + in * 16);
+        u16 x = h[0], mat = h[6];
+        s16 z = (s16)h[4];
+        u32 cnt = x & 0x7FFF, k, mark = 0;   /* (the cull counter restarts with each batch: vi03 = 0) */
+        u32 c82u3;
+        if (z < 0) DECLINE(0);
+        if (cnt < 2 || hle_nw + 1 + 5 * (int)cnt > HLE_MAXQ) DECLINE(1);
+        memcpy(&c82u3, vu1.mem + 82 * 16 + 12, 4);
+        if (mat != 0x7FFF) {
+            __m128 a, b2, c2;
+            l0 = h_ld(63); l1 = h_ld(64); l2 = h_ld(65);
+            m24 = h_ld(mat + 0); m25 = h_ld(mat + 1); m26 = h_ld(mat + 2); m27 = h_ld(mat + 3);
+            a = h_ld(mat + 4); b2 = h_ld(mat + 5); c2 = h_ld(mat + 6);
+            if ((h_odd(l0) | h_odd(l1) | h_odd(l2) | h_odd(a) | h_odd(b2) | h_odd(c2)) & 7) DECLINE(2);
+            if ((h_odd(m24) | h_odd(m25) | h_odd(m26) | h_odd(m27)) & 15) DECLINE(2);
+#define LM(src) _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(h_xform3(l0, l1, l2, (src), &bad)), \
+                _mm_set_epi32(0, -1, -1, -1)), _mm_and_si128(_mm_castps_si128(src), _mm_set_epi32(-1, 0, 0, 0))))
+            n28 = LM(a); n29 = LM(b2); n30 = LM(c2);
+#undef LM
+            m16 = h_ld(68); m17 = h_ld(69); m18 = h_ld(70); m19 = h_ld(71);
+            if ((h_odd(m16) | h_odd(m17) | h_odd(m18) | h_odd(m19)) & 15) DECLINE(2);
+            carried = 1;
+        }
+        if (bad) DECLINE(3);
+        {   /* the loop tests each vertex one iteration late; its first iteration tests what the registers hold: vf02 =
+             * light row 0 (loaded at every batch), vf31.w, vi02. A failure there marks vertices 0 and 1. */
+            __m128 ph = h_ld(63), nz = _mm_setzero_ps();
+            __m128 wa = _mm_set1_ps(fabsf(vf_in(c82u3))), wb = _mm_set1_ps(fabsf(vf_in(v31.u[3])));
+            __m128 phx = vf_in4_exact(_mm_castps_si128(ph));
+            u32 ga = (u32)_mm_movemask_ps(_mm_cmpgt_ps(phx, wa)), la = (u32)_mm_movemask_ps(_mm_cmplt_ps(phx, _mm_sub_ps(nz, wa)));
+            u32 gb = (u32)_mm_movemask_ps(_mm_cmpgt_ps(phx, wb)), lb = (u32)_mm_movemask_ps(_mm_cmplt_ps(phx, _mm_sub_ps(nz, wb)));
+            u32 pa = (ga & 1) | ((la & 1) << 1) | ((ga & 2) << 1) | ((la & 2) << 2) | ((ga & 4) << 2) | ((la & 4) << 3);
+            u32 pb = (gb & 1) | ((lb & 1) << 1) | ((gb & 2) << 1) | ((lb & 2) << 2) | ((gb & 4) << 2) | ((lb & 4) << 3);
+            clipreg = ((clipreg << 12) | (pa << 6) | pb) & 0xFFFFFF;
+            if ((pb & 0xF) || (pa & 0x10) || vi02) mark = 2;   /* 3, one spent on the phantom's own (overwritten) store */
+        }
+        memcpy(&tag_y, vu1.mem + in * 16 + 4, 4);   /* SQ.y of the tag into word 81 (the clipper's tag: + 8 = fan) */
+        h_put(out++, h_ldi(in++));
+        for (k = 0; k < cnt; k++) {
+            __m128i stw = h_ldi(in);
+            __m128 st = _mm_mul_ps(_mm_cvtepi32_ps(stw), _mm_set1_ps(1.0f / 4096.0f));
+            __m128 nn = _mm_cvtepi32_ps(h_ldi(in + 1)), pp = _mm_cvtepi32_ps(h_ldi(in + 2));
+            __m128 p2, p3, nt, c, q, f, xyz, stq;
+            float fog;
+            u32 cb, ca, sflag, fail, adc, fword;
+            u16 next = (u16)((in + 3) & 0xFFFF);
+            p2 = h_xform4(m24, m25, m26, m27, pp, &bad);
+            p3 = h_xform4(m16, m17, m18, m19, p2, &bad);
+            nt = h_xform3(n28, n29, n30, nn, &bad);
+            c = h_max(nt, zero);
+            c = _mm_mul_ps(c, dif); bad |= h_big(c) & 7;
+            c = _mm_add_ps(c, _mm_mul_ps(amb, one)); bad |= h_big(c) & 7;
+            c = h_min(c, cmax);
+            if (_mm_cvtss_f32(h_bc(p3, 3)) == 0.0f) DECLINE(4);
+            q = _mm_div_ps(one, h_bc(p3, 3)); bad |= h_big(q) & 1;
+            {
+                float acc = fogc * 1.0f, pr = fogk * _mm_cvtss_f32(h_bc(p2, 2));
+                f = _mm_sub_ss(_mm_set_ss(acc), _mm_set_ss(pr));
+                bad |= h_big(_mm_set_ss(pr)) & 1; bad |= h_big(f) & 1;
+                f = h_max(f, zero);
+                f = h_min(f, _mm_set_ss(fogmax));
+                fog = _mm_cvtss_f32(f);
+            }
+            xyz = _mm_mul_ps(_mm_mul_ps(p3, one), q); bad |= h_big(xyz) & 7;
+            stq = _mm_mul_ps(_mm_shuffle_ps(st, one, 0x44), q); bad |= h_big(stq) & 7;
+            {   /* the cull test: CLIP of p2.xyz against 3000 (its +z) and against |1.28 * p3.w| (x, y); the sign of
+                 * p2.z - mem82.z */
+                __m128 wa = _mm_set1_ps(fabsf(_mm_cvtss_f32(h_bc(c82, 3))));
+                float w31 = _mm_cvtss_f32(h_bc(p3, 3)) * _mm_cvtss_f32(c82);
+                __m128 wb = _mm_set1_ps(fabsf(w31)), nz = _mm_setzero_ps();
+                u32 ga = (u32)_mm_movemask_ps(_mm_cmpgt_ps(p2, wa));
+                u32 gb = (u32)_mm_movemask_ps(_mm_cmpgt_ps(p2, wb)), lb = (u32)_mm_movemask_ps(_mm_cmplt_ps(p2, _mm_sub_ps(nz, wb)));
+                float dz = _mm_cvtss_f32(h_bc(p2, 2)) - _mm_cvtss_f32(h_bc(c82, 2));
+                bad |= h_big(_mm_set_ss(w31)) & 1;
+                {   /* the two CLIP results as the clip register keeps them (6 bits each, the latest lowest) */
+                    u32 la = (u32)_mm_movemask_ps(_mm_cmplt_ps(p2, _mm_sub_ps(nz, wa)));
+                    ca = (ga & 1) | ((la & 1) << 1) | ((ga & 2) << 1) | ((la & 2) << 2) | ((ga & 4) << 2) | ((la & 4) << 3);
+                    {
+                        u32 gz = (gb >> 2) & 1, lz = (lb >> 2) & 1;
+                        cb = (gb & 1) | ((lb & 1) << 1) | ((gb & 2) << 1) | ((lb & 2) << 2) | (gz << 4) | (lz << 5);
+                    }
+                    clipreg = ((clipreg << 12) | (ca << 6) | cb) & 0xFFFFFF;
+                }
+                sflag = dz < 0.0f;
+                fail = (cb & 0xF) || (ca & 0x10) || sflag;
+                v31.f[2] = dz; v31.f[3] = w31;   /* SUB.z and MULx.w of vf31 */
+                vi02 = sflag ? 2 : 0;             /* FSAND vi02, 0x002 */
+            }
+            if (bad) DECLINE(3);
+            /* a failing vertex marks itself and the next two */
+            if (fail) mark = 3;
+            adc = 0;
+            if ((s32)mark > 0) { adc = 0x8000; mark--; }
+            {
+                __m128i xyzi = h_ftoi(xyz, 16.0f);
+                s32 fi = _mm_cvtsi128_si32(h_ftoi(_mm_set_ss(fog), 16.0f));
+                fword = (u32)(s32)(s16)(((u16)fi) | adc);
+                xyzi = _mm_or_si128(_mm_and_si128(xyzi, _mm_set_epi32(0, -1, -1, -1)), _mm_set_epi32((int)fword, 0, 0, 0));
+                stq = _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(stq), _mm_set_epi32(0, -1, -1, -1)),
+                                                    _mm_set_epi32((s32)(s16)next, 0, 0, 0)));
+                h_put(out++, _mm_castps_si128(stq));
+                h_put(out++, _mm_or_si128(_mm_and_si128(h_ftoi(c, 1.0f), _mm_set_epi32(0, -1, -1, -1)),
+                                          _mm_set_epi32((int)rgba_w, 0, 0, 0)));
+                h_put(out++, xyzi);
+                /* write-backs: ST (s t as floats, the raw z, the next vertex's address), p2 with p3.w */
+                h_put(in + 1, _mm_or_si128(_mm_and_si128(_mm_castps_si128(st), _mm_set_epi32(0, 0, -1, -1)),
+                                           _mm_or_si128(_mm_and_si128(stw, _mm_set_epi32(0, -1, 0, 0)),
+                                                        _mm_set_epi32((s32)(s16)next, 0, 0, 0))));
+                h_put(in + 2, _mm_castps_si128(_mm_shuffle_ps(p2, _mm_shuffle_ps(p2, p3, 0xFA), 0xC4)));
+            }
+            in += 3;
+        }
+        if (x & 0x8000) break;
+    }
+    {
+        int i;
+        for (i = 0; i < hle_nw; i++) memcpy(vu1.mem + hle_waddr[i] * 16, hle_wval[i].u, 16);
+    }
+    memcpy(vu1.mem + 81 * 16 + 4, &tag_y, 4);
+    vu1.vf[31] = v31;
+    vu1.vi[2] = vi02;
+    if (carried) {
+        _mm_storeu_ps(vu1.vf[24].f, m24); _mm_storeu_ps(vu1.vf[25].f, m25); _mm_storeu_ps(vu1.vf[26].f, m26);
+        _mm_storeu_ps(vu1.vf[27].f, m27); _mm_storeu_ps(vu1.vf[28].f, n28); _mm_storeu_ps(vu1.vf[29].f, n29);
+        _mm_storeu_ps(vu1.vf[30].f, n30); _mm_storeu_ps(vu1.vf[16].f, m16); _mm_storeu_ps(vu1.vf[17].f, m17);
+        _mm_storeu_ps(vu1.vf[18].f, m18); _mm_storeu_ps(vu1.vf[19].f, m19);
+    }
+    vu1.tpc = 0x35C;   /* the E bit's delay slot jumps to vi01 = 0x35C */
+    xgkick_at(kick * 16u);
+    if (w90 & 0xFFFF) {   /* the clipper, from what the main loop leaves it: the packet (vi12), vi11 = 0, vf22 with its
+                           * w as an integer (FTOI0.w at 0x20A; the clipper's ITOF0 turns it back), vf21 and vf23 (its
+                           * fog), the clip register */
+        vu1.vi[12] = (u16)kick;
+        vu1.vi[11] = 0;                                     /* set in the jump's delay slot (0x210) */
+        _mm_storeu_ps(vu1.vf[22].f, dif);
+        vu1.vf[22].u[3] = rgba_w;
+        _mm_storeu_ps(vu1.vf[21].f, amb); vu1.vf[21].f[3] = fogk;      /* ambient, fog scale (its fog) */
+        _mm_storeu_ps(vu1.vf[23].f, cmax); vu1.vf[23].f[3] = fogc;     /* colour maximum, fog bias */
+        clip_latest = clipreg;
+        vu1.clip = clipreg;
+        return 2;
+    }
+    return 1;
+}
+
+/* A run at the dispatcher with a method this file does: 1 when it was done here */
+static int hle_try(void)
+{
+    u32 m, csr;
+    int done;
+    memcpy(&m, vu1.mem, 4);
+    m &= 0xFFFF;
+    if (m != 0x030 && m != 0x1A4) return 0;
+    csr = _mm_getcsr();
+    _mm_setcsr((csr & ~0x6000u & ~0x3Fu) | 0x6000u | 0x8040u | 0x1F80u);   /* as run_begin: RZ, FTZ, DAZ, masked */
+    done = m == 0x030 ? hle_m030() : hle_m1a4();
+    _mm_setcsr(csr);
+    if (done == 2) run_program();   /* the rest (the clipper) in the microprogram, from vu1.tpc */
+    if (done) hle_runs++; else hle_declined++;
+    return done;
+}
+
+/* DOTR_VU1HLE=verify: the interpreter's run and this file's from the same state, compared */
+static void run_program(void);   /* vu1x_run's own choice (translated or interpreted) */
+static int hle_verify_run(void)
+{
+    static vu1_state *before, *after_i;
+    static u8 gif_before[512];
+    static int checked, differ;
+    u32 hi_, hh;
+    int done, i, first = -1;
+    if (!before) {
+        before = (vu1_state *)malloc(sizeof *before); after_i = (vu1_state *)malloc(sizeof *after_i);
+        if (!before || !after_i) return 0;
+    }
+    memcpy(before, &vu1, sizeof vu1);
+    memcpy(gif_before, gif_state_ptr(), gif_state_size());
+    xk_mode = 2; xk_hash = 0; xk_kicks = 0;
+    run_program();
+    hi_ = xk_hash;
+    memcpy(after_i, &vu1, sizeof vu1);
+    /* back to the state before, and this file's run for real (its packet drawn and hashed) */
+    memcpy(&vu1, before, sizeof vu1);
+    memcpy(gif_state_ptr(), gif_before, gif_state_size());
+    xk_mode = 1; xk_hash = 0; xk_kicks = 0;
+    done = hle_try();
+    hh = xk_hash;
+    xk_mode = 0;
+    if (!done) {   /* declined: the interpreter's run for real */
+        memcpy(&vu1, before, sizeof vu1);
+        memcpy(gif_state_ptr(), gif_before, gif_state_size());
+        run_program();
+        return 1;
+    }
+    checked++;
+    for (i = 0; i < (int)(VU1_MEM_BYTES / 16); i++)
+        if (memcmp(vu1.mem + i * 16, after_i->mem + i * 16, 16)) { first = i; break; }
+    {
+        int regs = memcmp(&vu1.vf[24], &after_i->vf[24], 7 * 16) || memcmp(&vu1.vf[16], &after_i->vf[16], 4 * 16);
+        if (first >= 0 || hh != hi_ || regs || vu1.tpc != after_i->tpc) {
+            if (differ++ < 20) {
+                hw_log(0, "vu1hle: run %d differs: gif %08x/%08x, regs %s, tpc %03x/%03x, first memory qword %03x (top %03x)",
+                       checked, hi_, hh, regs ? "differ" : "same", after_i->tpc, vu1.tpc, first, vif1.top);
+                if (first < 0 && hh != hi_) {   /* same memory, different packet: VU memory at the first kick */
+                    int j, n = 0;
+                    u32 o = (vif1.top + 0xE0) & 0x3FF;
+                    for (j = 0; j < (int)(VU1_MEM_BYTES / 16) && n < 12; j++)
+                        if (memcmp(xk_first[0] + j * 16, xk_first[1] + j * 16, 16)) {
+                            /* xk_first[1]: the interpreter's (xk_mode 2), [0]: this file's (xk_mode 1) */
+                            const u32 *a = (const u32 *)(xk_first[1] + j * 16), *c = (const u32 *)(xk_first[0] + j * 16);
+                            hw_log(0, "vu1hle:   at the first kick, out+%03x (qword %03x): interpreter %08x %08x %08x %08x, here %08x %08x %08x %08x",
+                                   (j - (int)o) & 0x3FF, j, a[0], a[1], a[2], a[3], c[0], c[1], c[2], c[3]);
+                            n++;
+                        }
+                }
+                if (first >= 0) {   /* every differing qword (up to 12), as offsets from the output start, and the batches */
+                    int j, n = 0;
+                    u32 o = (vif1.top + 0xE0) & 0x3FF, b = vif1.top & 0x3FF;
+                    for (;;) {
+                        const u16 *h = (const u16 *)(before->mem + b * 16);
+                        hw_log(0, "vu1hle:   batch at %03x: count %u%s, z %d, matrix %04x", b, h[0] & 0x7FFF,
+                               (h[0] & 0x8000) ? " (last)" : "", (s16)h[4], h[6]);
+                        b = (b + 1 + 3 * (h[0] & 0x7FFF)) & 0x3FF;
+                        if ((h[0] & 0x8000) || ++n > 8) break;
+                    }
+                    for (j = 0, n = 0; j < (int)(VU1_MEM_BYTES / 16) && n < 12; j++)
+                        if (memcmp(vu1.mem + j * 16, after_i->mem + j * 16, 16)) {
+                            const u32 *a = (const u32 *)(after_i->mem + j * 16), *c = (const u32 *)(vu1.mem + j * 16);
+                            hw_log(0, "vu1hle:   out+%03x: interpreter %08x %08x %08x %08x, here %08x %08x %08x %08x",
+                                   (j - (int)o) & 0x3FF, a[0], a[1], a[2], a[3], c[0], c[1], c[2], c[3]);
+                            n++;
+                        }
+                }
+            }
+        }
+    }
+    if ((checked & 4095) == 0) hw_log(2, "vu1hle: %d runs checked, %d differ, %llu declined", checked, differ,
+                                      (unsigned long long)hle_declined);
+    return 1;
+}
+
+/* vu1x_run calls this first: 1 when the run was taken care of here */
+static int hle_dispatch(void)
+{
+    if (hle_mode < 0) {
+        const char *e = getenv("DOTR_VU1HLE");
+        hle_mode = !e ? 1 : (e[0] == '0') ? 0 : (e[0] == 'v') ? 2 : 1;
+        if (hle_mode) hw_log(2, "vu1hle: draw method 0x030 in C%s", hle_mode == 2 ? " (verified against the interpreter)" : "");
+    }
+    if (!hle_mode || (vu1.tpc & 0x7FF) != 0) return 0;
+    if (hle_mode == 2) {
+        u32 m;
+        memcpy(&m, vu1.mem, 4);
+        if ((m & 0xFFFF) != 0x030 && (m & 0xFFFF) != 0x1A4) return 0;
+        return hle_verify_run();
+    }
+    return hle_try();
+}
+
+#endif

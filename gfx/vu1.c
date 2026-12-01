@@ -505,6 +505,31 @@ typedef struct lower_res {
     int vi_reg; u16 vi_val; int writes_vi;
 } lower_res;
 
+/* XGKICK from byte address a of VU1 memory: PATH1 reads a whole packet (until EOP), wrapping at the end of memory.
+ * Lockstep checks (xk_mode) hash the packet as PATH1 would read it; mode 2 does not draw it. vu1hle.h kicks with it. */
+static u8 xk_first[2][VU1_MEM_BYTES];   /* lockstep checks: VU memory at the run's first XGKICK (mode 2, mode 1) */
+static int xk_kicks;
+static void xgkick_at(u32 a)
+{
+    u32 n = (VU1_MEM_BYTES - a) / 16;
+    if (xk_mode && xk_kicks++ == 0) memcpy(xk_first[xk_mode - 1], vu1.mem, VU1_MEM_BYTES);
+    if (xk_mode) {
+        u32 q = a, k, j;
+        for (k = 0; k < 64; k++) {
+            const u32 *t = (const u32 *)(vu1.mem + q);
+            u32 nl = t[0] & 0x7FFF, flg = (t[1] >> 26) & 3, nreg = (t[1] >> 28) ? (t[1] >> 28) : 16;
+            u32 len = flg == 0 ? nl * nreg : flg == 1 ? (nl * nreg + 1) / 2 : nl, eop = (t[0] >> 15) & 1;
+            for (j = 0; j < (1 + len) * 4; j++)
+                xk_hash = (xk_hash ^ ((const u32 *)vu1.mem)[(q / 4 + j) & (VU1_MEM_BYTES / 4 - 1)]) * 16777619u;
+            q = (q + (1 + len) * 16) & (VU1_MEM_BYTES - 1);
+            if (eop) break;
+        }
+        if (xk_mode == 2) return;
+    }
+    if (gif_write(GIF_PATH1, (const qword *)(vu1.mem + a), n) == n && !gif_path_ended(GIF_PATH1) && a)
+        gif_write(GIF_PATH1, (const qword *)vu1.mem, a / 16);
+}
+
 static inline u8 *vmem(u32 qaddr) { return vu1.mem + ((qaddr * 16) & (VU1_MEM_BYTES - 1)); }
 
 static float efu_p(u32 ext, const vu_vec *v, u32 fsf)
@@ -653,24 +678,7 @@ static __forceinline void exec_lower(u32 w, u32 pc, lower_res *r, int *reads, in
             case 0x68: SETVI(it, vif1.top); break;
             case 0x69: SETVI(it, vif1.itop); break;
             case 0x6C: { /* XGKICK is */
-                u32 a = (vi[is] * 16u) & (VU1_MEM_BYTES - 1);
-                /* PATH1 reads a whole packet (until EOP) straight from VU1 memory, wrapping at its end */
-                u32 n = (VU1_MEM_BYTES - a) / 16;
-                if (xk_mode) {   /* lockstep check: hash the packet as PATH1 would read it */
-                    u32 q = a, k, j;
-                    for (k = 0; k < 64; k++) {
-                        const u32 *t = (const u32 *)(vu1.mem + q);
-                        u32 nl = t[0] & 0x7FFF, flg = (t[1] >> 26) & 3, nreg = (t[1] >> 28) ? (t[1] >> 28) : 16;
-                        u32 len = flg == 0 ? nl * nreg : flg == 1 ? (nl * nreg + 1) / 2 : nl, eop = (t[0] >> 15) & 1;
-                        for (j = 0; j < (1 + len) * 4; j++)
-                            xk_hash = (xk_hash ^ ((const u32 *)vu1.mem)[(q / 4 + j) & (VU1_MEM_BYTES / 4 - 1)]) * 16777619u;
-                        q = (q + (1 + len) * 16) & (VU1_MEM_BYTES - 1);
-                        if (eop) break;
-                    }
-                    if (xk_mode == 2) break;
-                }
-                if (gif_write(GIF_PATH1, (const qword *)(vu1.mem + a), n) == n && !gif_path_ended(GIF_PATH1) && a)
-                    gif_write(GIF_PATH1, (const qword *)vu1.mem, a / 16);
+                xgkick_at((vi[is] * 16u) & (VU1_MEM_BYTES - 1));
                 break;
             }
             case 0x7B: /* WAITP */
@@ -869,6 +877,8 @@ static unsigned int run_begin(runst *st)
 
 /* DOTR_VU1_STATS=<fields>: every that many fields, the VU1 programs run, instruction pairs executed and cycles */
 static u64 st_runs, st_pairs, st_cycles;
+static u64 hle_runs, hle_declined;               /* runs vu1hle.h did in C, and left to the microprogram */
+static u64 hle_why[8];                           /* vu1hle.h: why runs were left (skinned, short, odd, overflow, w=0) */
 u32 vu1_stat_entry;                              /* the running program's entry (pair address) */
 static u32 ent_runs[0x800]; static u64 ent_pairs[0x800];   /* per entry point, for the stats lines */
 u64 vu1_total_pairs, vu1_total_runs;   /* never reset: gfxreplay's per-frame counts */
@@ -878,8 +888,14 @@ void vu1_stats_field(void)
     static u32 n;
     if (every < 0) every = getenv("DOTR_VU1_STATS") ? atoi(getenv("DOTR_VU1_STATS")) : 0;
     if (every <= 0 || ++n % (u32)every) return;
-    hw_log(2, "vu1 stats: %u fields: %llu programs, %llu pairs, %llu cycles (%.0f pairs, %.0f cycles per field)", (u32)every,
-           st_runs, st_pairs, st_cycles, (double)st_pairs / every, (double)st_cycles / every);
+    {
+        extern double gfx_t_vu1, gfx_t_gif_in_vu1;
+        static double t0, g0;
+        hw_log(2, "vu1 stats: %u fields: %llu programs, %llu pairs, %llu cycles (%.0f pairs, %.0f cycles per field); "
+               "VU1 %.2f ms per field, of which GIF %.2f", (u32)every, st_runs, st_pairs, st_cycles,
+               (double)st_pairs / every, (double)st_cycles / every, (gfx_t_vu1 - t0) / every, (gfx_t_gif_in_vu1 - g0) / every);
+        t0 = gfx_t_vu1; g0 = gfx_t_gif_in_vu1;
+    }
     {   /* the entry points by pairs run, most first */
         int k, top;
         for (top = 0; top < 8; top++) {
@@ -892,6 +908,15 @@ void vu1_stats_field(void)
         }
         memset(ent_runs, 0, sizeof ent_runs); memset(ent_pairs, 0, sizeof ent_pairs);
     }
+    if (hle_runs || hle_declined)
+        hw_log(2, "vu1 stats:   in C (vu1hle): %llu runs, %llu left to the microprogram", (unsigned long long)hle_runs,
+               (unsigned long long)hle_declined);
+    if (hle_declined)
+        hw_log(2, "vu1 stats:   left: %llu skinned, %llu short batch, %llu odd input, %llu overflow, %llu w=0, %llu second pass",
+               (unsigned long long)hle_why[0], (unsigned long long)hle_why[1], (unsigned long long)hle_why[2],
+               (unsigned long long)hle_why[3], (unsigned long long)hle_why[4], (unsigned long long)hle_why[5]);
+    memset(hle_why, 0, sizeof hle_why);
+    hle_runs = hle_declined = 0;
     st_runs = st_pairs = st_cycles = 0;
 }
 
@@ -962,6 +987,13 @@ static void run_interp(void)
 }
 
 #include "vu1x/vu1x_glue.h"
+#include "vu1hle.h"
+
+static void vu1x_run(void)
+{
+    if (hle_dispatch()) return;
+    run_program();
+}
 
 void vu1_run(u32 start_pc)
 {

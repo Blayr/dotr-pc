@@ -103,7 +103,7 @@ static void vu1x_verify(void)
  * them, so a scene that falls back to the five times slower interpreter is seen in a play test */
 volatile unsigned vu1_interp_runs;
 
-static void vu1x_run(void)
+static void run_program(void)   /* the microprogram: translated, or the interpreter (vu1hle.h may do it instead) */
 {
     if (vu1x_state < 0) {
         const char *e = getenv("DOTR_VU1X");
