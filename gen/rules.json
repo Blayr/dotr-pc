@@ -218,123 +218,9 @@
   },
   {
    "file": "duel_szduel_state.c",
-   "why": "experiments: hold Cross to flip the Monster Battle setting for one battle (the modding tool's InvertMonsterBattleWithButtonPress)",
-   "old": "    return SzData_GetOption(0,  1);\n}",
-   "new": "    /* experiments: Cross held on either controller while the battle starts flips the saved Monster Battle setting\n     * (show / abbreviate) for that battle only (Blayr's InvertMonsterBattleWithButtonPress for the DotR modding tool) */\n    return (SzData_GetOption(0,  1) != 0) ^ ((SzPad_Check(0,  1,  0x40) | SzPad_Check(1,  1,  0x40)) != 0);\n}"
-  },
-  {
-   "file": "duel_szduel_cards.c",
-   "why": "experiments: fusion monsters' card body in violet, a recoloured palette around the body sprite (runtime/experiments.c)",
-   "old": "        arg0 = ExSortPrim_Pipe(arg0,  (s32)&sprite,  0,  0);\n        ExAssignTexture(&sprite,  (void *)game->slots[frameEntry->tex],  0);",
-   "new": "        {   /* experiments: a fusion monster's body in violet: a purple copy of the body texture's palette uploaded\n             * just before the body sprite, the original right after (runtime/experiments.c) */\n            int rt_fusion_unit(void *unit, int card);\n            int rt_fusion_clut_pipe(int packet, u64 tex0, int slot, int purple);\n            int fus = kind == 0 && rt_fusion_unit((void *)arg1,  cardId);\n            u64 ftex0 = fus ? *(u64 *)((u8 *)game->slots[entry->tex] + 0x30) : 0;\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  1);\n            arg0 = ExSortPrim_Pipe(arg0,  (s32)&sprite,  0,  0);\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  0);\n        }\n        ExAssignTexture(&sprite,  (void *)game->slots[frameEntry->tex],  0);"
-  },
-  {
-   "file": "rules_ta_effects_2.c",
-   "why": "experiments: remember the board unit a fusion puts its result on (violet body, runtime/experiments.c)",
-   "old": "                SzDuel_PutUnit(input->target >> 8,  input->target & 0xFF,  input->value);\n",
-   "new": "                {   /* experiments: the unit a fusion's result becomes (PutUnit's new unit: AddUnit2 may give it\n                     * another slot than the one it replaces) */\n                    void rt_fusion_mark(void *unit, int card);\n                    s32 made = SzDuel_PutUnit(input->target >> 8,  input->target & 0xFF,  input->value);\n                    if (input->kind == 0x64 && input->value != 999) rt_fusion_mark((void *)made,  input->value);\n                }\n"
-  },
-  {
-   "file": "duel_szduel_unit.c",
-   "why": "experiments: a unit leaving the board is no longer one a fusion made",
-   "old": "    obj = lSzDuel_GetUnit(side, unit);\n    if (obj == NULL) {\n        return 0;\n    }\n    if (side < 2) {\n        if (obj->slot < 6) {",
-   "new": "    obj = lSzDuel_GetUnit(side, unit);\n    if (obj == NULL) {\n        return 0;\n    }\n    { void rt_fusion_unmark(void *unit); rt_fusion_unmark(obj); }   /* experiments */\n    if (side < 2) {\n        if (obj->slot < 6) {"
-  },
-  {
-   "file": "game_szgame.c",
-   "why": "experiments: no unit is a fusion's at a duel's start",
-   "old": "        rt_bot_duel_start();\n",
-   "new": "        rt_bot_duel_start();\n        { void rt_fusion_clear(void); rt_fusion_clear(); }   /* experiments */\n"
-  },
-  {
-   "file": "duel_szduel_builddeck.c",
-   "why": "experiments: the card detail window (Triangle) in violet for a card a fusion made",
-   "old": "        if (palette == 0 && card->data.code != 0xFFFF) {\n            palette = 4;\n        }\n    }\n    out = SzMsg_LoadFont_Pipe(out,  1,  0x9A,  0,  0x16);",
-   "new": "        if (palette == 0 && card->data.code != 0xFFFF) {\n            palette = 4;\n        }\n        { void rt_fusion_detail(int card); rt_fusion_detail(cardNo); }   /* experiments: violet window for a fusion's card */\n    }\n    out = SzMsg_LoadFont_Pipe(out,  1,  0x9A,  0,  0x16);"
-  },
-  {
-   "file": "duel_szduel_window.c",
-   "why": "experiments: the detail window's picture frame in violet for a fusion's card (its parts' palette swapped)",
-   "old": "                packet = ExSortPrim_Pipe(packet,  &sprite,  0,  0);\n            }\n            dx += width;\n",
-   "new": "                {   /* experiments: a violet palette around each part while rt_fusion_frame_on (runtime/experiments.c) */\n                    int rt_fusion_frame_on(void);\n                    int rt_fusion_clut_pipe(int packet, u64 tex0, int slot, int purple);\n                    int ff = rt_fusion_frame_on();\n                    u64 ft0 = ff ? *(u64 *)((u8 *)graphics->textures[part->index] + 0x30) : 0;\n                    if (ff) packet = rt_fusion_clut_pipe(packet,  ft0,  part->index,  2);\n                    packet = ExSortPrim_Pipe(packet,  &sprite,  0,  0);\n                    if (ff) packet = rt_fusion_clut_pipe(packet,  ft0,  part->index,  0);\n                }\n            }\n            dx += width;\n"
-  },
-  {
-   "file": "duel_szduel_builddeck.c",
-   "why": "experiments: the picture frame of the detail window, violet for a fusion's card",
-   "old": "    cursor = lSzDuel_DrawWindow_Frame_Pipe((s32)(cursor), (s32)(-1), (s32)(-1), (s32)(11), (s32)(baseX + 0x98), (s32)(top + 0x52), (s32)(-0x8A), (s32)(-0x8A), (s64)(1));\n",
-   "new": "    { void rt_fusion_frame(int on); rt_fusion_frame(1); }   /* experiments */\n    cursor = lSzDuel_DrawWindow_Frame_Pipe((s32)(cursor), (s32)(-1), (s32)(-1), (s32)(11), (s32)(baseX + 0x98), (s32)(top + 0x52), (s32)(-0x8A), (s32)(-0x8A), (s64)(1));\n    { void rt_fusion_frame(int on); rt_fusion_frame(0); }\n"
-  },
-  {
-   "file": "duel_szduel_builddeck.c",
-   "why": "experiments: the other detail tabs keep the violet window",
-   "old": "s32 lSzDuel_DrawBuildDeck_Detail_Special_Pipe(s32 packet, s32 text, s32 left, s32 top, s32 rightSide) {\n",
-   "new": "s32 lSzDuel_DrawBuildDeck_Detail_Special_Pipe(s32 packet, s32 text, s32 left, s32 top, s32 rightSide) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* experiments */\n"
-  },
-  {
-   "file": "duel_szduel_builddeck.c",
-   "why": "experiments: the other detail tabs keep the violet window",
-   "old": "s32 lSzDuel_DrawBuildDeck_Detail_Enchant_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n",
-   "new": "s32 lSzDuel_DrawBuildDeck_Detail_Enchant_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* experiments */\n"
-  },
-  {
-   "file": "duel_szduel_builddeck.c",
-   "why": "experiments: the other detail tabs keep the violet window",
-   "old": "s32 lSzDuel_DrawBuildDeck_Detail_Ability_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n",
-   "new": "s32 lSzDuel_DrawBuildDeck_Detail_Ability_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* experiments */\n"
-  },
-  {
-   "file": "duel_szduel_state.c",
-   "why": "experiments: DOTR_UI_TRACE note (SetHandTag)",
-   "old": "s32 SzDuel_SetHandTag(s32 player, s32 slot, s32 tag) {\n",
-   "new": "s32 SzDuel_SetHandTag(s32 player, s32 slot, s32 tag) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"SetHandTag\", player, slot, tag, 0); }   /* experiments */\n"
-  },
-  {
-   "file": "duel_szduel_state.c",
-   "why": "experiments: DOTR_UI_TRACE note (ClearHandTag)",
-   "old": "s32 SzDuel_ClearHandTag(s32 player) {\n",
-   "new": "s32 SzDuel_ClearHandTag(s32 player) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"ClearHandTag\", player, 0, 0, 0); }   /* experiments */\n"
-  },
-  {
-   "file": "duel_szduel_unit.c",
-   "why": "experiments: DOTR_UI_TRACE note (CalcUnitMovable)",
-   "old": "s32 SzDuel_CalcUnitMovable(s32 pt_r0, s32 pt_r1) {\n",
-   "new": "s32 SzDuel_CalcUnitMovable(s32 pt_r0, s32 pt_r1) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"CalcUnitMovable\", pt_r0, pt_r1, 0, 0); }   /* experiments */\n"
-  },
-  {
-   "file": "rules_ta_finishmove.c",
-   "why": "experiments: DOTR_UI_TRACE note (FinishMove)",
-   "old": "int Ta_FinishMove(int nSide, int nID, int nX, int nZ, void *eInfo_v, int PrNo)\n{\n",
-   "new": "int Ta_FinishMove(int nSide, int nID, int nX, int nZ, void *eInfo_v, int PrNo)\n{\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"FinishMove\", nSide, nID, nX, nZ); }   /* experiments */\n"
-  },
-  {
-   "file": "duel_szduel_state.c",
-   "why": "experiments: DOTR_UI_TRACE note (init)",
-   "old": "s32 SzDuel_InqHandPhase(s32 player) {\n",
-   "new": "s32 SzDuel_InqHandPhase(s32 player) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"init\", -1, 0, 0, 0); }   /* experiments */\n"
-  },
-  {
-   "file": "duel_szduel_state.c",
    "why": "--scenario (runtime/scenario.c): the scenario's cards go on top of the deck before the first draw",
    "old": "    side = DUEL_PLAYER(player);\n    card = side->deck.cards[0];\n",
    "new": "    { void rt_scn_deck(int player); rt_scn_deck(player); }   /* --scenario: the file's cards on top first */\n    side = DUEL_PLAYER(player);\n    card = side->deck.cards[0];\n"
-  },
-  {
-   "file": "rules_ta_effects_2.c",
-   "why": "experiments: a field fusion's result shows violet while the fusion plays out (before it is a unit)",
-   "old": "        } else {\n            TaEffect_LoadModule((void *)(state), (s16)(0x258), ID);\n        }\n        return 1;\n",
-   "new": "        } else {\n            TaEffect_LoadModule((void *)(state), (s16)(0x258), ID);\n            if (input->kind == 0x64) { void rt_fusion_showing(int card); rt_fusion_showing(input->value); }   /* experiments */\n        }\n        return 1;\n"
-  },
-  {
-   "file": "rules_ta_effects_3.c",
-   "why": "experiments: a hand fusion's result is pending until the UI adds it as a unit (violet body)",
-   "old": "    if (mode >= 0) {\n        InitEffectTemp(obj);\n        TaEffect_LoadModule((void *)(obj), (s16)(0x258), mode);\n",
-   "new": "    if (mode >= 0) {\n        { void rt_fusion_pending(int unit1, int unit2); rt_fusion_pending(input->value1, input->value2); }   /* experiments */\n        InitEffectTemp(obj);\n        TaEffect_LoadModule((void *)(obj), (s16)(0x258), mode);\n"
-  },
-  {
-   "file": "duel_szduel_unit.c",
-   "why": "experiments: a new unit holding a pending fusion result is marked (violet body)",
-   "old": "            return (int)unit;\n",
-   "new": "            { void rt_fusion_added(void *unit); rt_fusion_added(unit); }   /* experiments */\n            return (int)unit;\n"
   },
   {
    "file": "rules_ta_effects_1.c",
@@ -459,5 +345,148 @@
  },
  "copy_whole_sinks": [
   "SzView_SetLookSP"
- ]
+ ],
+ "mod_hooks": [
+  {
+   "file": "duel_szduel_builddeck.c",
+   "mod": "fusion_tint",
+   "why": "the card detail window (Triangle) turns violet while it shows a card a fusion made",
+   "old": "            palette = 4;\n        }\n    }\n    out = SzMsg_LoadFont_Pipe(out,  1,  0x9A,  0,  0x16);\n",
+   "new": "            palette = 4;\n        }\n        { void rt_fusion_detail(int card); rt_fusion_detail(cardNo); }   /* mods: violet window for a fusion's card */\n    }\n    out = SzMsg_LoadFont_Pipe(out,  1,  0x9A,  0,  0x16);\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "mod": "fusion_tint",
+   "why": "the detail window's picture frame: violet palette on (start of the frame)",
+   "old": "    }\n    cursor = lSzDuel_DrawWindow_Frame_Pipe((s32)(cursor), (s32)(-1), (s32)(-1), (s32)(11), (s32)(baseX + 0x98), (s32)(top + 0x52), (s32)(-0x8A), (s32)(-0x8A), (s64)(1));\n",
+   "new": "    }\n    { void rt_fusion_frame(int on); rt_fusion_frame(1); }   /* mods */\n    cursor = lSzDuel_DrawWindow_Frame_Pipe((s32)(cursor), (s32)(-1), (s32)(-1), (s32)(11), (s32)(baseX + 0x98), (s32)(top + 0x52), (s32)(-0x8A), (s32)(-0x8A), (s64)(1));\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "mod": "fusion_tint",
+   "why": "the detail window's picture frame: violet palette off (end of the frame)",
+   "old": "    cursor = lSzDuel_DrawWindow_Frame_Pipe((s32)(cursor), (s32)(-1), (s32)(-1), (s32)(11), (s32)(baseX + 0x98), (s32)(top + 0x52), (s32)(-0x8A), (s32)(-0x8A), (s64)(1));\n    textX = baseX + 0xDD;\n",
+   "new": "    cursor = lSzDuel_DrawWindow_Frame_Pipe((s32)(cursor), (s32)(-1), (s32)(-1), (s32)(11), (s32)(baseX + 0x98), (s32)(top + 0x52), (s32)(-0x8A), (s32)(-0x8A), (s64)(1));\n    { void rt_fusion_frame(int on); rt_fusion_frame(0); }\n    textX = baseX + 0xDD;\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "mod": "fusion_tint",
+   "why": "the detail window's other tabs keep it violet (Special)",
+   "old": "s32 lSzDuel_DrawBuildDeck_Detail_Special_Pipe(s32 packet, s32 text, s32 left, s32 top, s32 rightSide) {\n#ifdef DOTR_ORACLE\n",
+   "new": "s32 lSzDuel_DrawBuildDeck_Detail_Special_Pipe(s32 packet, s32 text, s32 left, s32 top, s32 rightSide) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* mods */\n#ifdef DOTR_ORACLE\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "mod": "fusion_tint",
+   "why": "the detail window's other tabs keep it violet (Enchant)",
+   "old": "s32 lSzDuel_DrawBuildDeck_Detail_Enchant_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n#ifdef DOTR_ORACLE\n",
+   "new": "s32 lSzDuel_DrawBuildDeck_Detail_Enchant_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* mods */\n#ifdef DOTR_ORACLE\n"
+  },
+  {
+   "file": "duel_szduel_builddeck.c",
+   "mod": "fusion_tint",
+   "why": "the detail window's other tabs keep it violet (Ability)",
+   "old": "s32 lSzDuel_DrawBuildDeck_Detail_Ability_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n#ifdef DOTR_ORACLE\n",
+   "new": "s32 lSzDuel_DrawBuildDeck_Detail_Ability_Pipe(s32 packet, s32 card, s32 left, s32 top, s32 rightSide, s32 color) {\n    { void rt_fusion_detail_alive(void); rt_fusion_detail_alive(); }   /* mods */\n#ifdef DOTR_ORACLE\n"
+  },
+  {
+   "file": "duel_szduel_cards.c",
+   "mod": "fusion_tint",
+   "why": "a fusion monster's card body drawn with a violet copy of its palette",
+   "old": "        sprite.xyz1.f = 0;\n        arg0 = ExSortPrim_Pipe(arg0,  (s32)&sprite,  0,  0);\n        ExAssignTexture(&sprite,  (void *)game->slots[frameEntry->tex],  0);\n",
+   "new": "        sprite.xyz1.f = 0;\n        {   /* mods: a fusion monster's body in violet: a purple copy of the body texture's palette uploaded\n             * just before the body sprite, the original right after (mods/) */\n            int rt_fusion_unit(void *unit, int card);\n            int rt_fusion_clut_pipe(int packet, u64 tex0, int slot, int purple);\n            int fus = kind == 0 && rt_fusion_unit((void *)arg1,  cardId);\n            u64 ftex0 = fus ? *(u64 *)((u8 *)game->slots[entry->tex] + 0x30) : 0;\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  1);\n            arg0 = ExSortPrim_Pipe(arg0,  (s32)&sprite,  0,  0);\n            if (fus) arg0 = rt_fusion_clut_pipe(arg0,  ftex0,  entry->tex,  0);\n        }\n        ExAssignTexture(&sprite,  (void *)game->slots[frameEntry->tex],  0);\n"
+  },
+  {
+   "file": "duel_szduel_state.c",
+   "mod": "battle_flip",
+   "why": "the Monster Battle setting as a battle starts: the mod may flip it (Cross held)",
+   "old": "\n    return SzData_GetOption(0,  1);\n}\n",
+   "new": "\n    { int rt_mod_monster_battle(int saved); return rt_mod_monster_battle(SzData_GetOption(0,  1)); }   /* mods: battle_flip */\n}\n"
+  },
+  {
+   "file": "duel_szduel_state.c",
+   "mod": "fusion_preview",
+   "why": "duel UI note for the preview: hand phase starts",
+   "old": "s32 SzDuel_InqHandPhase(s32 player) {\n#ifdef DOTR_ORACLE\n",
+   "new": "s32 SzDuel_InqHandPhase(s32 player) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"init\", -1, 0, 0, 0); }   /* mods */\n#ifdef DOTR_ORACLE\n"
+  },
+  {
+   "file": "duel_szduel_state.c",
+   "mod": "fusion_preview",
+   "why": "duel UI note for the preview: hand picks cleared",
+   "old": "s32 SzDuel_ClearHandTag(s32 player) {\n#ifdef DOTR_ORACLE\n",
+   "new": "s32 SzDuel_ClearHandTag(s32 player) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"ClearHandTag\", player, 0, 0, 0); }   /* mods */\n#ifdef DOTR_ORACLE\n"
+  },
+  {
+   "file": "duel_szduel_state.c",
+   "mod": "fusion_preview",
+   "why": "duel UI note for the preview: a hand card picked",
+   "old": "s32 SzDuel_SetHandTag(s32 player, s32 slot, s32 tag) {\n#ifdef DOTR_ORACLE\n",
+   "new": "s32 SzDuel_SetHandTag(s32 player, s32 slot, s32 tag) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"SetHandTag\", player, slot, tag, 0); }   /* mods */\n#ifdef DOTR_ORACLE\n"
+  },
+  {
+   "file": "duel_szduel_unit.c",
+   "mod": "fusion_tint",
+   "why": "a new unit holding a pending hand-fusion result is marked",
+   "old": "            }\n            return (int)unit;\n",
+   "new": "            }\n            { void rt_fusion_added(void *unit); rt_fusion_added(unit); }   /* mods */\n            return (int)unit;\n"
+  },
+  {
+   "file": "duel_szduel_unit.c",
+   "mod": "fusion_tint",
+   "why": "a unit leaving the board is no longer one a fusion made",
+   "old": "    }\n    if (side < 2) {\n",
+   "new": "    }\n    { void rt_fusion_unmark(void *unit); rt_fusion_unmark(obj); }   /* mods */\n    if (side < 2) {\n"
+  },
+  {
+   "file": "duel_szduel_unit.c",
+   "mod": "fusion_preview",
+   "why": "duel UI note for the preview: a board card picked up (its reachable cells)",
+   "old": "s32 SzDuel_CalcUnitMovable(s32 pt_r0, s32 pt_r1) {\n#ifdef DOTR_ORACLE\n",
+   "new": "s32 SzDuel_CalcUnitMovable(s32 pt_r0, s32 pt_r1) {\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"CalcUnitMovable\", pt_r0, pt_r1, 0, 0); }   /* mods */\n#ifdef DOTR_ORACLE\n"
+  },
+  {
+   "file": "duel_szduel_window.c",
+   "mod": "fusion_tint",
+   "why": "the detail window's picture frame parts drawn with the violet palette while it is on",
+   "old": "                sprite.xyz1.y = (height + (style + dy)) * 16 - 8;\n                packet = ExSortPrim_Pipe(packet,  &sprite,  0,  0);\n            }\n",
+   "new": "                sprite.xyz1.y = (height + (style + dy)) * 16 - 8;\n                {   /* mods: a violet palette around each part while rt_fusion_frame_on (mods/) */\n                    int rt_fusion_frame_on(void);\n                    int rt_fusion_clut_pipe(int packet, u64 tex0, int slot, int purple);\n                    int ff = rt_fusion_frame_on();\n                    u64 ft0 = ff ? *(u64 *)((u8 *)graphics->textures[part->index] + 0x30) : 0;\n                    if (ff) packet = rt_fusion_clut_pipe(packet,  ft0,  part->index,  2);\n                    packet = ExSortPrim_Pipe(packet,  &sprite,  0,  0);\n                    if (ff) packet = rt_fusion_clut_pipe(packet,  ft0,  part->index,  0);\n                }\n            }\n"
+  },
+  {
+   "file": "game_szgame.c",
+   "mod": "fusion_tint",
+   "why": "no unit is a fusion's at a duel's start",
+   "old": "        rt_bot_duel_start();\n        SzDuel_SetPlayer(0,  rt_bot_kind(0, state->menu_nums[3] % 1000, state->menu_nums[4] % 1000));\n",
+   "new": "        rt_bot_duel_start();\n        { void rt_fusion_clear(void); rt_fusion_clear(); }   /* mods */\n        SzDuel_SetPlayer(0,  rt_bot_kind(0, state->menu_nums[3] % 1000, state->menu_nums[4] % 1000));\n"
+  },
+  {
+   "file": "rules_ta_effects_2.c",
+   "mod": "fusion_tint",
+   "why": "a field fusion's result shows violet while the fusion plays out",
+   "old": "            TaEffect_LoadModule((void *)(state), (s16)(0x258), ID);\n        }\n",
+   "new": "            TaEffect_LoadModule((void *)(state), (s16)(0x258), ID);\n            if (input->kind == 0x64) { void rt_fusion_showing(int card); rt_fusion_showing(input->value); }   /* mods */\n        }\n"
+  },
+  {
+   "file": "rules_ta_effects_2.c",
+   "mod": "fusion_tint",
+   "why": "remember the board unit a fusion puts its result on",
+   "old": "                             SzDuel_GetUnitCardNo(input->target >> 8,  input->target & 0xFF));\n                SzDuel_PutUnit(input->target >> 8,  input->target & 0xFF,  input->value);\n                Ta_DelUnit(input->source >> 8,  input->source & 0xFF);\n",
+   "new": "                             SzDuel_GetUnitCardNo(input->target >> 8,  input->target & 0xFF));\n                {   /* mods: the unit a fusion's result becomes (PutUnit's new unit: AddUnit2 may give it\n                     * another slot than the one it replaces) */\n                    void rt_fusion_mark(void *unit, int card);\n                    s32 made = SzDuel_PutUnit(input->target >> 8,  input->target & 0xFF,  input->value);\n                    if (input->kind == 0x64 && input->value != 999) rt_fusion_mark((void *)made,  input->value);\n                }\n                Ta_DelUnit(input->source >> 8,  input->source & 0xFF);\n"
+  },
+  {
+   "file": "rules_ta_effects_3.c",
+   "mod": "fusion_tint",
+   "why": "a hand fusion's result is pending until the UI adds it as a unit",
+   "old": "\n    if (mode >= 0) {\n        InitEffectTemp(obj);\n        TaEffect_LoadModule((void *)(obj), (s16)(0x258), mode);\n",
+   "new": "\n    if (mode >= 0) {\n        { void rt_fusion_pending(int unit1, int unit2); rt_fusion_pending(input->value1, input->value2); }   /* mods */\n        InitEffectTemp(obj);\n        TaEffect_LoadModule((void *)(obj), (s16)(0x258), mode);\n"
+  },
+  {
+   "file": "rules_ta_finishmove.c",
+   "mod": "fusion_preview",
+   "why": "duel UI note for the preview: a move finishes",
+   "old": "{\n#ifdef DOTR_ORACLE\n",
+   "new": "{\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"FinishMove\", nSide, nID, nX, nZ); }   /* mods */\n#ifdef DOTR_ORACLE\n"
+  }
+ ],
+ "mod_hooks_why": "Hook points for the optional mods in mods/ (off by default; DotR-PC.ini mod_<name>=1). Applied by gen/porter.py to its own output, last, each exactly once: they are written against the generated code. With every mod off each hook leaves the game as it was."
 }

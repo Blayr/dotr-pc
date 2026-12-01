@@ -39,14 +39,19 @@ def clang_cl():
             p = os.path.join(vs, r'VC\Tools\Llvm\bin\clang-cl.exe')
             if os.path.exists(p):
                 return p
-    sys.exit('fdiv.py: clang-cl not found (set DOTR_VS)')
+    import shutil   # Linux (and a Windows PATH): clang-cl as installed by the distribution or LLVM
+    for name in ('clang-cl', 'clang-cl.exe'):
+        p = shutil.which(name)
+        if p:
+            return p
+    sys.exit('fdiv.py: clang-cl not found (set DOTR_VS, or put clang-cl on PATH)')
 
 
 def ast(cl, out, src):
     inc = os.path.join(out, 'include')
     args = [cl, '--target=i686-pc-windows-msvc', '/FIport.h', '/W0', '/clang:-fwrapv', '/clang:-fno-strict-aliasing',
             '/clang:-fno-builtin', '/clang:-ftrivial-auto-var-init=zero', '-Wno-everything', '/I' + inc,
-            '/I' + os.path.join(ROOT, 'runtime'), '/I' + os.path.join(ROOT, 'hw'), '/Zs', '-Xclang', '-ast-dump=json', src]
+            '/I' + os.path.join(ROOT, 'runtime'), '/I' + os.path.join(ROOT, 'hw'), '/Zs', '-Xclang', '-ast-dump=json', '--', src]
     r = subprocess.run(args, capture_output=True, text=True, encoding='utf-8', errors='replace')
     if not r.stdout.strip():
         raise RuntimeError('clang gave no AST for %s: %s' % (src, r.stderr[:300]))

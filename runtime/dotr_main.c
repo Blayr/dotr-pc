@@ -1,6 +1,7 @@
 /* dotr.dll entry: called by DotR.exe after it mapped PS2 memory. */
 #include <windows.h>
 #include <commdlg.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <float.h>
@@ -41,7 +42,7 @@ int rt_first_mode(int mode)
     return g_debug_menu ? -1 : mode;
 }
 
-/* DotR-PC.ini "renderer=fast|accurate|exact" (default fast; gpu = accurate), "window=maximized|fullscreen", "gpu_stepping=direct|exact", "saves=<folder>" and "profile=1" become DOTR_RENDERER /
+/* DotR-PC.ini "mod_<name>=1" (an optional mod, mods/README.md: DOTR_MOD_<NAME>), "renderer=fast|accurate|exact" (default fast; gpu = accurate), "window=maximized|fullscreen", "gpu_stepping=direct|exact", "saves=<folder>" and "profile=1" become DOTR_RENDERER /
  * DOTR_GPU_STEPPING (for gfx_init), DOTR_SAVES (runtime/memcard.c) and DOTR_PROFILE (runtime/prof.c); an environment
  * variable already set wins */
 static void ini_to_env(void)
@@ -58,6 +59,15 @@ static void ini_to_env(void)
     while (fgets(line, sizeof line, f)) {
         char *e = line + strlen(line);
         while (e > line && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) *--e = 0;
+        if (!strncmp(line, "mod_", 4) && strchr(line, '=')) {   /* mod_<name>=1: an optional mod on (mods/mods.c) */
+            char var[64] = "DOTR_MOD_";
+            size_t m = 9;
+            const char *q = line + 4;
+            while (*q && *q != '=' && m < sizeof var - 1) var[m++] = (char)toupper((unsigned char)*q++);
+            var[m] = 0;
+            if (*q == '=' && !getenv(var)) { _putenv_s(var, q + 1); hw_log(2, "DotR-PC.ini: %s", line); }
+            continue;
+        }
         for (k = 0; k < (int)(sizeof keys / sizeof keys[0]); k++) {
             size_t n = strlen(keys[k][0]);
             if (!strncmp(line, keys[k][0], n) && line[n] && !getenv(keys[k][1])) {

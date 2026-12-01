@@ -44,7 +44,7 @@ static void release_chain(void)
 
 void display_use_device(void *d) { ext_dev = (ID3D11Device *)d; }
 
-/* ---- a text strip over the top of the picture (display_set_overlay: the experiments' fusion preview) -------------
+/* ---- a text strip over the top of the picture (display_set_overlay: the fusion_preview mod) -------------
  * The text is drawn with GDI (Windows' fonts, antialiased, word-wrapped) into a bitmap the size of the back buffer,
  * white on a 60% black band across the picture's top, and blended over the picture with a fullscreen triangle
  * (premultiplied alpha). Its two small shaders are compiled at start-up by d3dcompiler_47 (Windows has it, so does

@@ -1027,13 +1027,25 @@ with open(os.path.join(O, 'renames.txt'), 'w', newline='\n') as w:
 import fdiv
 fdiv_stats = fdiv.rewrite(O)
 
+# the optional mods' hook points (rules.json mod_hooks, mods/README.md): written against this output, so applied to it
+# last, each exactly once; every mod is off unless DotR-PC.ini turns it on, and off a hook changes nothing
+mod_hooks = 0
+for hk in rules.get('mod_hooks', []):
+    hp = os.path.join(O, 'src', hk['file'])
+    ht = open(hp, encoding='utf-8').read()
+    if ht.count(hk['old']) != 1:
+        sys.exit('rules.json mod hook no longer applies (found %d times): %s (%s: %s)'
+                 % (ht.count(hk['old']), hk['file'], hk['mod'], hk['why']))
+    open(hp, 'w', encoding='utf-8', newline='\n').write(ht.replace(hk['old'], hk['new']))
+    mod_hooks += 1
+
 report = {
     'commit': open(os.path.join(D, 'COMMIT')).read().strip(),
     'game_files': len(game_files), 'libc_files': len(libc_files), 'sony_files_replaced': len(sony_files),
     'asm_functions_removed': len(removed_asm), 'asm_block_functions_stubbed': sorted(asm_block_funcs),
     'native_functions': len(native), 'stubbed': len(stubbed), 'local_declarations_dropped': dropped,
     'calls_remapped': len(remapped), 'register_accesses': mmio_sites[0], 'loop_poll_points': poll_sites[0], 'ee_twins': len(wide), 'oracle_hooks': oracle_hooks[0], 'stack_slack_locals': slack_locals[0], 'zeroed_copied_locals': stackslack.zeroed[0], 'ee_value_uses': ee_values[0], 'cast_calls_made_direct': uncast[0], 'fall_through_returns': fall_through[0], 'passthrough_functions': len(passthru),
-    'crt_renamed': len(crt_rename), 'data_symbols': len(seen), 'functab': len(rows),
+    'crt_renamed': len(crt_rename), 'mod_hooks': mod_hooks, 'data_symbols': len(seen), 'functab': len(rows),
 }
 if mod_stats: report['modules'] = mod_stats
 report.update(fdiv_stats)

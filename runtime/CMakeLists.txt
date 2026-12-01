@@ -1,5 +1,8 @@
 set(GEN_OUT ${CMAKE_SOURCE_DIR}/gen/out)
 file(GLOB RUNTIME_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.c)
+# the optional mods (mods/README.md): built in, each off unless DotR-PC.ini turns it on
+file(GLOB MODS_SRC CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/mods/*.c)
+list(APPEND RUNTIME_SRC ${MODS_SRC})
 list(REMOVE_ITEM RUNTIME_SRC ${CMAKE_CURRENT_SOURCE_DIR}/functab_empty.c ${CMAKE_CURRENT_SOURCE_DIR}/snd_stub.c
      ${CMAKE_CURRENT_SOURCE_DIR}/rc_stub.c)
 # lane C's sound module when it is in the tree, otherwise a silent stand-in (hw/sif.h)

@@ -43,7 +43,7 @@
 
 const char *rt_card_name(int card, char *out, int cap);   /* runtime/report.c */
 void *SzDuel_AddUnit(int side, int x, int z, int card, int leader);
-void rt_fusion_mark(void *unit, int card);                /* runtime/experiments.c */
+void rt_fusion_mark(void *unit, int card);                /* mods/fusion_tint.c (a scenario can place a fusion-made unit) */
 
 typedef struct { int side, x, z, up, def, fused; char card[48]; } scn_unit;
 
