@@ -41,6 +41,8 @@ extern int SzDuel_GetUnit(int side, int unit);
 extern int SzDuel_SetPlayerCur(int player, int x, int z);
 extern void TaUtil_DoOpen(int side, int unit, int flip);
 extern void Ta_GetCeremSacrifice(int *buf, int card);
+extern void SzDuel_InitGrave(int player);
+extern int SzDuel_AddGrave(int player, int card);
 extern int SzModel_IsModelLoading(int index);
 extern void *SzView_InqRequest(int owner, int target);
 extern int SzEffect_IsUse2(int kind, int card);
@@ -158,6 +160,9 @@ enum { S_OFF, S_WAIT, S_NEXT, S_CLEAR, S_PLACE, S_TEST, S_SETTLE, S_RUN, S_DONE 
 
 static struct { short card, kind; } ent[NCARDS * 5];
 static int nent;
+static uint8_t terrain0[49];
+static int terrain_need = -1;
+static int trib_near, trib_down, lead_card = -1, lead_type = -1, lead_saved, lead_card0, lead_kind0;
 static int st = S_WAIT, cards[NCARDS], ncards, ci_, kind, place_i, wait, done_frames, tribute[3], trib_side[3], ntrib, retry_battle;
 static uint8_t *test_unit, *made[16];
 static int effects_seen[8], neffects, presses;   /* the effect messages that ran (duel+0x6E8's number) */
@@ -375,6 +380,10 @@ void effectsweep_tick(void)
                          "units_side0_after,units_side1_after,lp0_after,lp1_after,effects_run,circle_presses,board_changes\n");
             fflush(csv);
         }
+        {   /* the map's own terrain, put back before each card (field magic changes it) */
+            int i;
+            for (i = 0; i < 49; i++) terrain0[i] = *(const uint8_t *)(uintptr_t)(0x00318E60u + (uint32_t)i * 0x1C + 0x16);
+        }
         ci_ = -1;
         st = S_NEXT;
     }
@@ -389,28 +398,48 @@ void effectsweep_tick(void)
             break;
         }
         ntrib = 0;
-        if (kind == K_FLIP || kind == K_FLIP_BATTLE || kind == K_ATTACK || kind == K_NATURAL || kind == K_CONTINUOUS) {
-            /* what its flip effect looks for, on the board: most classes search the whole board for units passing the
-             * entry's test (its low 6 bits, the parameter's high half the value: Ta_Manage_ActEfc, SearchUnitByRange
-             * range 14) on the sides its bits 6-7 name (1 its own, 2 the other, 3 both): one such monster put out */
+        trib_near = trib_down = 0; lead_card = lead_type = -1; terrain_need = -1;
+        if (kind == K_FLIP || kind == K_FLIP_BATTLE || kind == K_ATTACK || kind == K_NATURAL || kind == K_CONTINUOUS || kind == K_DESTROY) {
+            /* what the effect looks for, on the board (Ta_Manage_ActEfc, Do_AtkEfc, the nature handlers): most classes
+             * search for units passing the entry's test (its low 6 bits; the parameter's high half the value) on the
+             * sides its bits 6-7 name (1 its own, 2 the other, 3 both): one such unit put out, next to the card (some
+             * search only around it: class 4 with a range, 0x3C) */
             uint32_t code = 0, param = 0;
-            int test, t;
+            int test, t = -1, cls;
             card_effect(ent[ci_].card, slot_of(kind), &code, &param);
+            cls = (int)(code >> 8);
             test = (int)(code & 0x3F);
-            if (kind == K_ATTACK && (code >> 8) == 27) {   /* a battle effect's opponent (Do_AtkEfc, Match_AtkEfcObj): class 27
-                                                            * tests the parameter's high half, the others bits 0-5 */
-                test = (int)(param >> 16);
-                param &= 0xFFFF;
+            if (kind == K_ATTACK && cls == 27) { test = (int)(param >> 16); param &= 0xFFFF; }   /* Match_AtkEfcObj(param) */
+            if (cls == 0x35) {   /* the leader's card or type, or a count of a type on the board */
+                if (test == 0x22) lead_card = (int)(param >> 16);
+                else if (test == 0x38) lead_type = (int)(param >> 16);
+                else if (test == 0x2E) { test = (int)(param >> 16); param &= 0xFFFF; }
             }
-            if (test < 0x1A || test == 0x1C || test == 0x24 || test == 0x25 || test == 0x39 || test == 0x3A) {
-                t = tribute_for((int)(((param >> 16) << 16) | (uint32_t)test));
-                if (test == 0x1C) t = (int)(param >> 16) < NCARDS && card_kind_raw((int)(param >> 16)) == 0 ? (int)(param >> 16) : -1;
-                if (t >= 0) { tribute[0] = t; trib_side[0] = kind == K_ATTACK || ((code >> 6) & 3) != 1 ? 1 : 0; ntrib = 1; }
+            {   /* searches over the units on one terrain (SearchUnitByRange ranges 22-24: SzDuel_GetField 2-4): class 4
+                 * with that range, class 0x12 with 0x16 */
+                int rg = (int)(param >> 16);
+                if ((cls == 4 || cls == 0x12) && rg >= 22 && rg <= 24) {
+                    terrain_need = rg - 20;
+                    if (test == 0x1F || test == 0x1D || test == 0x34) t = 35;   /* any monster: Mystical Elf */
+                    param &= 0xFFFF;
+                }
+            }
+            if (t >= 0) ;
+            else if (cls == 0x3C) { t = (int)(param & 0xFFFF); if (t >= NCARDS || card_kind_raw(t) != 0) t = -1; }   /* that card, a square away */
+            else if (test == 0x1A && (param >> 16) && (param >> 16) < 20) t = tribute_for((int)(param >> 16));   /* the enemy met: that type */
+            else if (test == 0x1E) { t = 690; trib_down = 1; }   /* magic and traps: a face-down card */
+            else if (test < 0x1A || test == 0x1C || test == 0x24 || test == 0x25 || test == 0x39 || test == 0x3A) {
+                t = test == 0x1C ? ((int)(param >> 16) < NCARDS && card_kind_raw((int)(param >> 16)) == 0 ? (int)(param >> 16) : -1)
+                                 : tribute_for((int)(((param >> 16) << 16) | (uint32_t)test));
+            }
+            if (t >= 0) {
+                tribute[ntrib] = t; trib_near = 1; ntrib++;
+                trib_side[ntrib - 1] = kind == K_ATTACK || test == 0x1A || ((code >> 6) & 3) != 1 ? 1 : 0;
             }
         }
         if (kind == K_DESTROY) {   /* an opponent it loses to: the first monster with 4,000 attack or more, on side 1 */
             int t = tribute_for((4000 << 16) | 0x24);
-            if (t >= 0) { tribute[0] = t; trib_side[0] = 1; ntrib = 1; }
+            if (t >= 0 && ntrib < 3) { tribute[ntrib] = t; trib_side[ntrib] = 1; ntrib++; }
         }
         if (kind == K_RITUAL) {   /* the three monsters the ritual takes */
             int b[3] = { -1, -1, -1 }, k;
@@ -446,6 +475,24 @@ void effectsweep_tick(void)
                 }
         }
         LP(0) = LP(1) = 8000;
+        {
+            int i;
+            for (i = 0; i < 49; i++) *(uint8_t *)(uintptr_t)(0x00318E60u + (uint32_t)i * 0x1C + 0x16) = terrain0[i];
+        }
+        {   /* graveyards with cards in them (effects count, return or revive from them): monsters, among them Dark
+             * Magician and Dark Magician Girl, and magic and traps, on both sides */
+            static const int grave[] = { 60, 87, 21, 35, 293, 157, 699, 700, 827 };
+            int sd, k;
+            for (sd = 0; sd < 2; sd++) {
+                SzDuel_InitGrave(sd);
+                for (k = 0; k < (int)(sizeof grave / sizeof grave[0]); k++) SzDuel_AddGrave(sd, grave[k]);
+            }
+        }
+        if (lead_saved) {   /* side 0's leader back as it was */
+            uint8_t *l = (uint8_t *)(uintptr_t)SzDuel_GetUnit(0, 0);
+            if (l) { *(uint16_t *)(l + 0x3C) = (uint16_t)lead_card0; l[0x3E] = (uint8_t)lead_kind0; }
+            lead_saved = 0;
+        }
         place_i = 0;
         memset(made, 0, sizeof made);
         wait = 0;
@@ -459,6 +506,10 @@ void effectsweep_tick(void)
         else if (place_i < NBOARD + ntrib) {
             side = trib_side[place_i - NBOARD]; card = tribute[place_i - NBOARD];
             x = side ? 5 : 1 + 2 * (place_i - NBOARD); z = side ? 2 : 3;   /* side 1's beside its row, side 0's on row 3 */
+            if (trib_near && place_i == NBOARD) {   /* the square next to where the card goes (its terrain if asked) */
+                x = TEST_X; z = TEST_Z - 1;
+                if (terrain_need >= 0) *(uint8_t *)(uintptr_t)(0x00318E60u + (uint32_t)(z * 7 + x) * 0x1C + 0x16) = (uint8_t)terrain_need;
+            }
         }
         else { st = S_TEST; wait = 0; return; }
         place_i++;
@@ -467,7 +518,7 @@ void effectsweep_tick(void)
         if (place_i - 1 < 16) made[place_i - 1] = r;
         if (!r) return;
         r[0x42] = (uint8_t)x; r[0x43] = (uint8_t)z;
-        if (((const uint8_t *)SzDuel_GetCardConstInfo(card))[0] >> 5 == 0) {   /* monsters face up, as the scenario's */
+        if (((const uint8_t *)SzDuel_GetCardConstInfo(card))[0] >> 5 == 0 && !(trib_down && place_i - 1 == NBOARD)) {   /* monsters face up */
             TaUtil_DoOpen(side, r[0x45], 1);
             r[0x54] = 0;
             r[0x56] = (uint8_t)((r[0x56] & ~0x30) | 0x10);
@@ -517,6 +568,14 @@ void effectsweep_tick(void)
         if (++done_frames < SETTLE) return;
         /* opened as a player confirms a card in place face up: the unit selected, its open bit (status 0x04), the
          * duel to state 0x38 (SzDuel_Act: Ta_Open, then the end of the move) */
+        if (lead_card >= 0 || lead_type >= 0) {   /* the leader the effect asks for (class 0x35: its card or type) */
+            uint8_t *l = (uint8_t *)(uintptr_t)SzDuel_GetUnit(0, 0);
+            if (l) {
+                lead_card0 = *(uint16_t *)(l + 0x3C); lead_kind0 = l[0x3E]; lead_saved = 1;
+                if (lead_card >= 0 && lead_card < NCARDS) { *(uint16_t *)(l + 0x3C) = (uint16_t)lead_card; l[0x3E] = ((const uint8_t *)SzDuel_GetCardConstInfo(lead_card))[0]; }
+                if (lead_type >= 0) l[0x3E] = (uint8_t)((l[0x3E] & 0xE0) | (lead_type & 0x1F));
+            }
+        }
         if (kind != K_CONTINUOUS) snap(&before);
         D32(0x6E8) = 999;   /* no effect message yet (what runs replaces it) */
         neffects = 0;
@@ -549,7 +608,9 @@ void effectsweep_tick(void)
              * cell, Chk_TrapA, then the battle and the traps it sets off) */
             uint8_t *mover = kind == K_TRAP ? made[B_ATTACKER] : test_unit;   /* a battle flip: the face-down card attacks */
             uint8_t *target = kind == K_POWERUP ? made[B_EQUIP_TARGET] : made[B_DEFENDER];
-            if ((kind == K_ATTACK || kind == K_DESTROY) && ntrib && trib_side[0] == 1 && made[NBOARD]) target = made[NBOARD];
+            if (kind == K_DESTROY && ntrib && made[NBOARD + ntrib - 1]) target = made[NBOARD + ntrib - 1];   /* the 4,000-attack one */
+            else if ((kind == K_ATTACK || kind == K_FLIP_BATTLE) && ntrib && trib_side[0] == 1 && !trib_down && made[NBOARD])
+                target = made[NBOARD];
             if (!mover || !target) { measure_reset(); write_line("no-board"); st = S_NEXT; return; }
             D8(0xD55) = 0; D8(0xD56) = mover[0x45];
             D32(0x6C8) = (uint32_t)(uintptr_t)mover;
