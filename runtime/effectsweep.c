@@ -220,6 +220,120 @@ static int calm(void)   /* side 0's turn, nothing running: what the board looks 
 
 static void board_changes(char *out, int cap);   /* below */
 
+/* a standing rule (slot 2) the board does not show: the game's own question for that rule, asked with the rule on and
+ * again with it blanked in the unit's copy (+0x18: slot 2, -1/-1 = none), the answers that differ written out. Each
+ * class is asked what the game asks of it (the readers of Ta_SearchUncTypeNaturalEffectUser* and of slot 2) */
+static int rule_answers(int cls, char *o, int cap)
+{
+    extern int GetMoveRange(int unit, int x, int z), Ta_IsResistAll(int side, int id), TaPerm_IsPermCurseActive(int side, int id);
+    extern int Ta_GetEnchantOfs(void), Ta_SearchUncTypeNaturalEffectUserNum(int key), Ta_GetLPRevByNaturalEffect(int mode, int v);
+    extern int Ta_IsVisualAttrAdv(int ns, int nid, int cs, int cid), Ta_GetSummonCalcRevision(int side);
+    extern int Ta_Do_EndPhase(int phase, int *res), SzDuel_GetUnitCurseRest(int side, int unit);
+    extern int SzDuel_SetUnitCurseRest(int side, int unit, signed char turns);
+    int n = 0, sd, sl;
+    o[0] = 0;
+#define EACH_UNIT for (sd = 0; sd < 2; sd++) for (sl = 0; sl < 11; sl++) { \
+        uint8_t *u = (uint8_t *)(uintptr_t)SzDuel_GetUnit(sd, sl); \
+        if (!u || u[0x45] >= 11 || ((const uint8_t *)SzDuel_GetCardConstInfo(*(uint16_t *)(u + 0x3C)))[0] >> 5) continue;
+    switch (cls) {
+    case 0x06: case 0x43:   /* GetMoveRange: how far each monster may move */
+        EACH_UNIT   /* on each terrain in turn (CheckLandAgreement: some move 2 on theirs) */
+            uint8_t *f = (uint8_t *)(uintptr_t)(0x00318E60u + (uint32_t)(u[0x41] * 7 + u[0x40]) * 0x1C + 0x16), f0 = *f, t;
+            n += snprintf(o + n, cap - n, "|move %d.%d by terrain ", sd, sl);
+            for (t = 0; t < 10 && n < cap - 2; t++) { *f = t; n += snprintf(o + n, cap - n, "%d", GetMoveRange((int)(uintptr_t)u, u[0x40], u[0x41]) & 0xF); }
+            *f = f0;
+            if (n > cap - 30) return n; }
+        break;
+    case 0x0B:              /* Ta_IsResistAll: monsters effects cannot touch (traps, targeted magic, battle effects) */
+        EACH_UNIT n += snprintf(o + n, cap - n, "|resists %d.%d=%d", sd, sl, Ta_IsResistAll(sd, sl)); }
+        break;
+    case 0x17:              /* TaPerm_IsPermCurseActive: monsters held in place (their spellbinding kept at the end phase) */
+        EACH_UNIT n += snprintf(o + n, cap - n, "|bound %d.%d=%d", sd, sl, TaPerm_IsPermCurseActive(sd, sl)); }
+        break;
+    case 0x34:              /* Ta_GetEnchantOfs: what every power-up adds on top */
+        n += snprintf(o + n, cap - n, "|power-up extra %d", Ta_GetEnchantOfs());
+        break;
+    case 0x39:              /* checked by the take-control effects (class 0x1F: Ta_Do_Magic, Ta_Manage_ActEfc): they fail */
+        n += snprintf(o + n, cap - n, "|take-control blocked %d", Ta_SearchUncTypeNaturalEffectUserNum(0x39) > 0);
+        break;
+    case 0x3B:              /* Ta_GetLPRevByNaturalEffect: life points gained (0x2B) and lost to effects (0x2C), of 1000 */
+        n += snprintf(o + n, cap - n, "|heal 1000->%d burn 1000->%d", Ta_GetLPRevByNaturalEffect(0x2B, 1000), Ta_GetLPRevByNaturalEffect(0x2C, 1000));
+        break;
+    case 0x3D:              /* Ta_IsVisualAttrAdv: the attribute match-up shown against face-down enemies */
+        {
+            int a, b;
+            for (a = 1; a < 6; a++) {
+                const uint8_t *ua = (const uint8_t *)(uintptr_t)SzDuel_GetUnit(0, a);
+                if (!ua || ua[0x45] >= 11) continue;
+                for (b = 1; b < 6; b++) {
+                    uint8_t *ub = (uint8_t *)(uintptr_t)SzDuel_GetUnit(1, b), st;
+                    if (!ub || ub[0x45] >= 11) continue;
+                    st = ub[0x57]; ub[0x57] = (uint8_t)(st & ~0x10);   /* as if face down */
+                    n += snprintf(o + n, cap - n, "|shown 0.%d-1.%d=%d", a, b, Ta_IsVisualAttrAdv(0, a, 1, b));
+                    ub[0x57] = st;
+                    if (n > cap - 40) return n;
+                }
+            }
+        }
+        break;
+    case 0x47: case 0x55:   /* the end phase's spellbinding countdown (Ta_Do_EndPhase step 3): a monster bound for 5 turns */
+        {
+            int res[4] = { 0 }, k;
+            for (k = 1; k < 6; k++) {
+                const uint8_t *u = (const uint8_t *)(uintptr_t)SzDuel_GetUnit(0, k);
+                if (u && u[0x45] < 11 && (const uint8_t *)u != test_unit) break;
+            }
+            if (k < 6) {
+                SzDuel_SetUnitCurseRest(0, k, 5);
+                Ta_Do_EndPhase(3, res);
+                n += snprintf(o + n, cap - n, "|spellbound 5 turns, after one end phase %d", SzDuel_GetUnitCurseRest(0, k));
+                SzDuel_SetUnitCurseRest(0, k, 0);
+            }
+        }
+        break;
+    case 0x0E: case 0x0F: case 0x11: case 0x4C:   /* checked as a card opens (Ta_Open: 0xE magic, 0x11, 0x4C) or a trap
+                                                  * springs (Chk_TrapA: 0xF): it is stopped */
+        n += snprintf(o + n, cap - n, "|%s stopped %d", cls == 0xF ? "traps" : "opening", Ta_SearchUncTypeNaturalEffectUserNum(cls) > 0);
+        break;
+    case 0x56:              /* Ta_GetSummonCalcRevision: the summon power each side gains a turn, changed by */
+        n += snprintf(o + n, cap - n, "|summon power side0 %+d side1 %+d", Ta_GetSummonCalcRevision(0), Ta_GetSummonCalcRevision(1));
+        break;
+    default:
+        return -1;
+    }
+#undef EACH_UNIT
+    return n;
+}
+
+static void rule_probe(int card, char *out, int cap)
+{
+    uint32_t code = 0, param = 0, save[2];
+    char on[300], off[300];
+    int cls;
+    out[0] = 0;
+    if (!test_unit || !card_effect(card, 2, &code, &param)) return;
+    cls = (int)(code >> 8);
+    if (rule_answers(cls, on, sizeof on) < 0) {
+        snprintf(out, cap, cls == 0x52 ? "rule: class 0x52, which no game code reads" : "rule: class 0x%x, no question for it", cls);
+        return;
+    }
+    memcpy(save, test_unit + 0x18, 8);
+    memset(test_unit + 0x18, 0xFF, 8);
+    rule_answers(cls, off, sizeof off);
+    memcpy(test_unit + 0x18, save, 8);
+    if (!strcmp(on, off)) snprintf(out, cap, "rule: same either way: %s", on + (on[0] == '|'));
+    else {   /* only the answers that differ */
+        char *a = on, *b = off;
+        int n = snprintf(out, cap, "rule:");
+        while (*a && *b && n < cap - 1) {   /* items start with '|' */
+            char *ae = strchr(a + 1, '|'), *be = strchr(b + 1, '|');
+            int al = ae ? (int)(ae - a) : (int)strlen(a), bl = be ? (int)(be - b) : (int)strlen(b);
+            if (al != bl || memcmp(a, b, al)) n += snprintf(out + n, cap - n, " %.*s (without: %.*s);", al - 1, a + 1, bl - 1, b + 1);
+            a += al; b += bl;
+        }
+    }
+}
+
 static void write_line(const char *how)
 {
     char name[96], where[400] = "";
@@ -238,6 +352,7 @@ static void write_line(const char *how)
         char vs[440] = "";
         if (kind == K_ATTACK) snprintf(vs, sizeof vs, "%s%s", !strcmp(plain_changes, chg) ? "same" : "without: ", !strcmp(plain_changes, chg) ? "" : (plain_changes[0] ? plain_changes : "nothing"));
         if (kind == K_ATTACK_BASE) snprintf(plain_changes, sizeof plain_changes, "%s", chg);
+        if (kind == K_CONTINUOUS && !strcmp(how, "ok")) rule_probe(card, vs, sizeof vs);
         snprintf(vs_col, sizeof vs_col, "%s", vs);
     }
     if (csv) {
@@ -455,7 +570,7 @@ void effectsweep_tick(void)
             {   /* searches over the units on one terrain (SearchUnitByRange ranges 22-24: SzDuel_GetField 2-4): class 4
                  * with that range, class 0x12 with 0x16 */
                 int rg = (int)(param >> 16);
-                if ((cls == 4 || cls == 0x12) && rg >= 22 && rg <= 24) {
+                if ((cls == 4 || cls == 0x12) && (rg == 20 || (rg >= 22 && rg <= 24) || rg == 29)) {   /* 20, 29: terrain 0, 9 (Man Eater) */
                     terrain_need = rg - 20;
                     if (test == 0x1F || test == 0x1D || test == 0x34) t = 35;   /* any monster: Mystical Elf */
                     param &= 0xFFFF;
@@ -550,6 +665,8 @@ void effectsweep_tick(void)
             x = side ? 5 : 1 + 2 * (place_i - NBOARD); z = side ? 2 : 3;   /* side 1's beside its row, side 0's on row 3 */
             if (trib_near && place_i == NBOARD) {   /* the square next to where the card goes (its terrain if asked) */
                 x = TEST_X; z = TEST_Z - 1;
+                if (kind == K_DESTROY && trib_down) { x = 5; z = 3; }   /* a destroyed effect searches around the battle's
+                                                                         * square (the 4,000-attack opponent's, 5,2: Hinotama Soul) */
                 if (terrain_need >= 0) *(uint8_t *)(uintptr_t)(0x00318E60u + (uint32_t)(z * 7 + x) * 0x1C + 0x16) = (uint8_t)terrain_need;
             }
         }

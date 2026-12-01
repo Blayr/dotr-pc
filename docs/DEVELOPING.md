@@ -102,15 +102,21 @@ The first full run found Raigeki's strike never ending in the port (a variable t
 rules.json).
 
 December 2026, Steam Deck, `--fast`, every effect slot (512 runs, `captures/effectsweep/effectsweep-final-*.csv` locally):
-all finish, none hangs. Seen doing something on the board: 122 of 123 flip effects, all magic (69), power-ups (49),
-rituals (24), traps (29) and standby nature effects (13), 38 of 39 destruction effects, 15 of 36 continuous effects.
+all finish, none hangs. Seen doing something on the board: all 123 flip effects, magic (69), power-ups (49), rituals
+(24), traps (29), standby nature effects (13) and destruction effects (39), and 15 of 36 continuous effects. Some need
+their situation staged from the entry: Man Eater destroys monsters on terrain 0 (search range 20: terrain = range - 20),
+Hinotama Soul destroys magic and traps around the square of the battle it lost, not its own.
 Battle effects (45) act inside the battle's sums, so each is fought twice, the second time with its entry blanked
 ("attack-plain", column vs_without_effect): all 45 differ (class 5 against an opponent it loses to, terrain painters
-on another terrain, class 1 against an opponent with bonuses to strip); continuous effects that are
-looked up at another event are staged at it ("continuous-probe": Temple of Skulls stops Dark Hole, Ancient Tree of
-Enlightenment stops Mirror Force); end-phase rules and passive ones are listed, not run. Median frame 15 ms; the worst
-single frames, 57-72 ms, come and go between runs. Cards are judged by their effect entries in the game's tables, not
-their English text (Barrel Dragon's text does not match what it does).
+on another terrain, class 1 against an opponent with bonuses to strip).
+Continuous rules the board does not show are checked by asking the game's own question for that rule (`rule_answers`:
+the function that reads it) with the rule on and again blanked, column vs_without_effect: all 20 that the game reads
+change the answer (spellbinding chains, Lord of D.'s resistance, Celtic Guardian against take-control, the heal/burn
+changes, movement range, summon power, Tainted Wisdom's attribute display, Timeater and Ancient Jar on the end-phase
+countdown, Maha Vailo's power-up bonus, Temple of Skulls, Ancient Tree). Shapesnatch's rule class (0x52) is read by no
+game code, in the decompilation or the PS2 binary: it does nothing in the original either. Passive entries are
+listed, not run. Median frame 15 ms; the worst single frames, 57-72 ms, come and go between runs. Cards are judged by
+their effect entries in the game's tables, not their English text (Barrel Dragon's text does not match what it does).
 
 ## Logs and reports
 
