@@ -84,6 +84,23 @@ field) replays in 37 ms on the GPU renderer. The slowest averages (Fiend's Hand,
 King Rex: 43-46 ms) are CPU-bound, mostly VU1 (up to 61 ms in a frame); the GPU is under 50% busy. Earlier reports of
 0.2-1 s stalls on Space Megatron, Rhaimundos, Pumpking and Hoshiningen were other programs on the GPU.
 
+## Measuring card effects
+
+`DOTR_EFFECT_SWEEP=all` (or `<from>-<to>`, `<n>,<n>,...`: card numbers) with `--scenario scenarios\effect_board.txt`
+runs every card effect on a duel board, one at a time, and writes `Logs\DotR-PC-effectsweep-*.csv`: per card its kind,
+its effect entry, the effect messages that ran, frames, worst and average frame, VU1, float traps, and the board after
+(units per side, life points). Slow or unfinished ones go to `Logs\DotR-PC-issues.txt` too.
+
+How each kind is set off (runtime/effectsweep.c): flip-effect monsters, magic and rituals are put face down in front of
+side 0's leader and opened as a player opens a card in place (rituals get their three tributes on the board first);
+power-ups are moved onto side 0's monster (the end of a move: equip); traps are put next to one of side 1's monsters,
+which side 0's monster then attacks (the trap-A check, then the battle and the traps it sets off). A card whose effect
+needs something the board lacks finishes with "none" in `effects_run`. Add `--fast` for unpaced frame costs (slow over
+25 ms), leave it out to watch at the game's speed.
+
+The first full run found Raigeki's strike never ending in the port (a variable the original read uninitialised;
+rules.json).
+
 ## Logs and reports
 
 - `DotR-PC.log` next to the exe (the current session) and `Logs\DotR-PC-<time>.log` (the last 20 sessions).

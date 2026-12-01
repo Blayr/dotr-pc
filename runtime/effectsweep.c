@@ -268,7 +268,9 @@ void effectsweep_tick(void)
         ntrib = 0;
         if (kind == K_RITUAL) {   /* the three monsters the ritual takes */
             int b[3] = { -1, -1, -1 }, k;
-            Ta_GetCeremSacrifice(b, cards[ci_]);
+            uint32_t code = 0, param = 0;
+            card_effect(cards[ci_], 0, &code, &param);   /* the effect's parameter: the monster it summons */
+            Ta_GetCeremSacrifice(b, (int)param);
             for (k = 0; k < 3; k++) if (b[k] >= 0 && b[k] < NCARDS) tribute[ntrib++] = b[k];
         }
         st = S_CLEAR;
