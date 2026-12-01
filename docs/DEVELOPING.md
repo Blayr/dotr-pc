@@ -63,6 +63,9 @@ side 0's scenario cards. Pacing is normal (no `--fast`), so a window shows it as
 On the board only the leaders and the unit under the cursor (picked up, moving) show their 3D models; the rest lie as
 cards, as in the game.
 
+`DOTR_SLOT_TEST=1` opens the Graveyard's slot machine (game mode 15) right after the boot, with 16 reel cards, for
+checking its drawing without playing a campaign up to it (pair it with `DOTR_GFX_CAPTURE_AT` for captures).
+
 ## Measuring battle animations
 
 `DOTR_ANIM_SWEEP=<from>-<to>` or `=<n>,<n>,...` with `DOTR_RENDERER=gpu` plays card list entries' battle animations

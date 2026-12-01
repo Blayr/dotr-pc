@@ -147,8 +147,8 @@ int rt_fusion_is(int card)
 #define NMARK 32
 static struct { void *unit; int card; } marks[NMARK];
 
-static int show_card;
-void rt_fusion_clear(void) { memset(marks, 0, sizeof marks); show_card = -1; }
+static void shown_clear(void);
+void rt_fusion_clear(void) { memset(marks, 0, sizeof marks); shown_clear(); }
 
 void rt_fusion_unmark(void *unit)
 {
@@ -160,7 +160,7 @@ void rt_fusion_mark(void *unit, int card)
 {
     int i;
     if (!unit) return;
-    if (card == show_card) show_card = -1;   /* the result is on the board now */
+    shown_clear();   /* the result is on the board now (in a chain the one before it was placed or used up) */
     rt_fusion_unmark(unit);
     for (i = 0; i < NMARK; i++)
         if (!marks[i].unit) { marks[i].unit = unit; marks[i].card = card; return; }
@@ -168,13 +168,22 @@ void rt_fusion_mark(void *unit, int card)
 
 /* 1 when the card being drawn is a unit a fusion made (still holding that card), or with DOTR_FUSION_TINT_ALL any */
 unsigned int rt_vblanks(void);   /* runtime/threads.c */
-static int show_card = -1;   /* (above) a fusion's result while it plays out, before it is placed */
-static unsigned show_at;
+/* the fusion results shown while they play out, before they are placed: more than one in a chain of fusions
+ * (A + B -> C, then C + D -> E: C stays violet while it fuses on); emptied when a result is placed */
+#define NSHOWN 8
+static struct { int card; unsigned at; } shown[NSHOWN];
+static int nshown;
+
+static void shown_clear(void) { nshown = 0; }
 
 void rt_fusion_showing(int card)
 {
-    show_card = card >= 0 && card < 0x400 && card != 999 ? card : -1;
-    show_at = rt_vblanks();
+    int i;
+    if (card < 0 || card >= 0x400 || card == 999) return;
+    for (i = 0; i < nshown; i++) if (shown[i].card == card) break;
+    if (i == nshown) { if (nshown == NSHOWN) memmove(shown, shown + 1, sizeof shown[0] * --nshown); i = nshown++; }
+    shown[i].card = card;
+    shown[i].at = rt_vblanks();
 }
 
 int rt_fusion_unit(void *unit, int card)
@@ -186,10 +195,8 @@ int rt_fusion_unit(void *unit, int card)
     for (i = 0; i < NMARK; i++) if (marks[i].unit == unit && marks[i].card == card) return 1;
     /* a fusion's result shown before it is on the board (the card the swirl ends on): the result card while the
      * fusion plays out, until it is placed and marked (rt_fusion_showing) */
-    if (show_card >= 0 && card == show_card) {
-        if (rt_vblanks() - show_at <= 1200) return 1;
-        show_card = -1;
-    }
+    for (i = 0; i < nshown; i++)
+        if (shown[i].card == card && rt_vblanks() - shown[i].at <= 1200) return 1;
     return 0;
 }
 
@@ -516,5 +523,5 @@ void rt_fusion_added(void *unit)
     if (pend_card < 0 || !unit) return;
     if (rt_vblanks() - pend_at > 1200) { pend_card = -1; return; }
     card = *(const uint16_t *)((const uint8_t *)unit + 0x3C);
-    if (card == pend_card) { rt_fusion_mark(unit, card); pend_card = -1; show_card = -1; }
+    if (card == pend_card) { rt_fusion_mark(unit, card); pend_card = -1; }
 }

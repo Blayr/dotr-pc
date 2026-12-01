@@ -7,6 +7,7 @@
 
 int rt_bot_choice(int *deck0, int *deck1, int *duel0, int *duel1, int *map);
 int rt_bot_human_side(void);   /* --scenario: the side pad 0 plays, -1 none */
+int rt_slot_test(void);        /* DOTR_SLOT_TEST (runtime/botduel.c) */
 void rt_scn_profile_deck(int side);   /* --scenario: its cards into the deck (runtime/scenario.c) */
 
 #define BOT_START_FRAME 400      /* the boot's file loads are done by then (the Konami logo is up) */
@@ -19,6 +20,30 @@ void rt_bot_tick(void)
     static int started;
     int d0, d1, c0, c1, map;
     animsweep_tick();
+    {   /* DOTR_SLOT_TEST=1: straight into the slot machine (game mode 15) with 16 reel cards, for checking its drawing
+         * (the campaign puts its cards at CAMPAIGN_WORK_ADDR: count, flags, 3 reels of 21, 5 bonus cards) */
+        static int slot = -1;
+        if (slot < 0) slot = rt_slot_test();
+        if (slot == 1 && rt_vblank_count() >= BOT_START_FRAME) {
+            volatile u8 *d = (volatile u8 *)0x01ED0000u;
+            volatile u16 *cards = (volatile u16 *)(d + 8), *extra = cards + 3 * 21;
+            int k;
+            slot = 2;
+            d[0] = 16; d[1] = 0;
+            for (k = 0; k < 16; k++) cards[k] = (u16)(k % 4 == 0 ? 5 : k % 4 == 1 ? 6 : k % 4 == 2 ? 7 : 12);
+            for (k = 0; k < 5; k++) extra[k] = 0xFFFF;
+            SzGame_SetMenuNum(15, 0);
+            SzGame_Push(15, 1);
+            rt_log(2, "slot test: game mode 15 pushed");
+            return;
+        }
+        if (slot) {
+            static int last = -99;
+            int m = (int)SzGame_GetMode(0);
+            if (m != last) { rt_log(2, "slot test: game mode %d", m); last = m; }
+            return;
+        }
+    }
     if (started || rt_vblank_count() < BOT_START_FRAME || !rt_bot_choice(&d0, &d1, &c0, &c1, &map)) return;
     started = 1;
     SzData_SetupFromConstDeck(0, d0);       /* built-in decks 0..50 (the Custom Duel decks are 48-50) ... */

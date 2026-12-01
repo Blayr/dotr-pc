@@ -353,3 +353,10 @@ void rt_bot_duel_end(int winner, int reason)
     g_log = NULL;
     rt_stop_ok("bot duel finished");
 }
+
+/* hle/botduel.c: DOTR_SLOT_TEST=1 starts the slot machine (game-side code would get the game's own getenv) */
+int rt_slot_test(void)
+{
+    const char *e = getenv("DOTR_SLOT_TEST");
+    return e && e[0] == '1';
+}
