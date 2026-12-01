@@ -20,3 +20,4 @@ target_link_libraries(movsim movie)
 # The port's own MPEG-2 decoder against reference frames: m2vtest <in.m2v> <ref.yuv> [frames] [out.yuv]
 add_executable(m2vtest tools/m2vtest.c)
 target_link_libraries(m2vtest movie)
+target_link_options(m2vtest PRIVATE /MAP)   # name profiles

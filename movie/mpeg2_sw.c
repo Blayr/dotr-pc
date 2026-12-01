@@ -198,16 +198,35 @@ const char *sw_error(void) { return err; }
 
 static inline uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
+/* BT.601, studio range: the products per sample value, and a clamp over the reachable range */
+static int t_y[256], t_rv[256], t_gu[256], t_gv[256], t_bu[256];
+static uint8_t t_clamp[2048];
+#define CLAMP(v) t_clamp[((v) >> 8) + 1024 - 512]
+
+static void color_tables(void)
+{
+    int i;
+    for (i = 0; i < 256; i++) {
+        t_y[i] = (i - 16) * 298 + 128; t_rv[i] = 409 * (i - 128); t_gu[i] = -100 * (i - 128); t_gv[i] = -208 * (i - 128);
+        t_bu[i] = 516 * (i - 128);
+    }
+    for (i = 0; i < 2048; i++) t_clamp[i] = clamp8(i - 512);
+}
+
 static void deliver(sw_dec *d, const frame *f)
 {
     int x, y;
     for (y = 0; y < d->h; y++) {
         const uint8_t *yr = f->y + (size_t)y * d->w, *ur = f->cb + (size_t)(y >> 1) * d->cw, *vr = f->cr + (size_t)(y >> 1) * d->cw;
         uint32_t *o = d->rgba + (size_t)y * d->w;
-        for (x = 0; x < d->w; x++) {   /* BT.601, studio range */
-            int c = (yr[x] - 16) * 298, u = ur[x >> 1] - 128, v = vr[x >> 1] - 128;
-            int r = (c + 409 * v + 128) >> 8, g = (c - 100 * u - 208 * v + 128) >> 8, b = (c + 516 * u + 128) >> 8;
-            o[x] = clamp8(r) | ((uint32_t)clamp8(g) << 8) | ((uint32_t)clamp8(b) << 16) | 0xFF000000u;
+        for (x = 0; x + 1 < d->w; x += 2) {   /* two pixels share their chroma */
+            int rv = t_rv[vr[x >> 1]], g = t_gu[ur[x >> 1]] + t_gv[vr[x >> 1]], bu = t_bu[ur[x >> 1]], c0 = t_y[yr[x]], c1 = t_y[yr[x + 1]];
+            o[x] = CLAMP(c0 + rv) | ((uint32_t)CLAMP(c0 + g) << 8) | ((uint32_t)CLAMP(c0 + bu) << 16) | 0xFF000000u;
+            o[x + 1] = CLAMP(c1 + rv) | ((uint32_t)CLAMP(c1 + g) << 8) | ((uint32_t)CLAMP(c1 + bu) << 16) | 0xFF000000u;
+        }
+        if (x < d->w) {   /* an odd width's last pixel */
+            int rv = t_rv[vr[x >> 1]], g = t_gu[ur[x >> 1]] + t_gv[vr[x >> 1]], bu = t_bu[ur[x >> 1]], c0 = t_y[yr[x]];
+            o[x] = CLAMP(c0 + rv) | ((uint32_t)CLAMP(c0 + g) << 8) | ((uint32_t)CLAMP(c0 + bu) << 16) | 0xFF000000u;
         }
     }
     d->fn(d->user, d->rgba, d->w, d->h, f->pts >= 0 ? f->pts * 1000 / 9 : -1);
@@ -333,19 +352,23 @@ static void finish_picture(sw_dec *d)
 static void idct_put(int16_t *blk, uint8_t *dst, int stride, int add)
 {
     double t[64];
-    int u, v, x, y;
-    for (y = 0; y < 8; y++)            /* rows: t[y][x] = sum_u c[u][x] F[y][u] */
+    int u, v, x, y, rows[8], nr = 0;
+    for (y = 0; y < 8; y++) {          /* rows: t[y][x] = sum_u c[u][x] F[y][u]; an empty row adds nothing */
+        const int16_t *f = blk + y * 8;
+        if (!(f[0] | f[1] | f[2] | f[3] | f[4] | f[5] | f[6] | f[7])) continue;
+        rows[nr++] = y;
         for (x = 0; x < 8; x++) {
             double s = 0;
-            for (u = 0; u < 8; u++) s += idct_c[u][x] * blk[y * 8 + u];
+            for (u = 0; u < 8; u++) if (f[u]) s += idct_c[u][x] * f[u];
             t[y * 8 + x] = s;
         }
+    }
     for (x = 0; x < 8; x++)
         for (y = 0; y < 8; y++) {
             double s = 0;
-            int r;
-            for (v = 0; v < 8; v++) s += idct_c[v][y] * t[v * 8 + x];
-            r = (int)floor(s + 0.5);
+            int r, k;
+            for (k = 0; k < nr; k++) { v = rows[k]; s += idct_c[v][y] * t[v * 8 + x]; }
+            r = (int)(s + 4096.5) - 4096;   /* floor(s + 0.5): s stays well within +-4096 */
             if (r < -256) r = -256; else if (r > 255) r = 255;
             dst[y * stride + x] = clamp8(add ? dst[y * stride + x] + r : r);
         }
@@ -761,6 +784,7 @@ sw_dec *sw_open(int width, int height, double fps, mpeg2_frame_fn fn, void *user
     sw_dec *d = (sw_dec *)calloc(1, sizeof *d);
     (void)width; (void)height; (void)fps;   /* the sequence header has them */
     build_tables();
+    color_tables();
     if (!d) { snprintf(err, sizeof err, "out of memory"); return NULL; }
     d->fn = fn; d->user = user; d->pending_pts = -1;
     return d;
