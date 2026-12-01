@@ -30,6 +30,14 @@ Findings:
 - **One VU1 program.** Every VU1 run starts at micro address 0: the game has a single renderer microprogram with a
   dispatcher, fed by RhModel/SzModel (render/rhmodel.c, battle/szmodel.c). Replacing it once covers menus, campaign,
   board and battles.
+- **Six variants, two that matter.** The dispatcher jumps to the draw method the game writes into VU memory word 0
+  (`RhVu1Mac_ChangeDrawMethod`, pair indices): 0x030 and 0x1A4 (no lighting; 0x1A4 clips), 0x0E8 and 0x274 (lit:
+  flag 0x40), 0x580 and 0x6D4 (the special mode, flag 2 with `D_00325E2C`). Measured (`DOTR_VU1_STATS` lists the
+  methods): the duel board and the menu, dialogue and name entry use **only 0x030 and 0x1A4** (unlit: transform,
+  texture, fog, clipping); the story intro adds 0x580/0x6D4 (~20% of its VU1 work). Lighting (0x0E8/0x274) has not
+  shown up yet (battles to be measured).
+- **Textures ride inside the models**: a model's data holds ready-made texture upload packets
+  (`lRhModel_SetupTexture` points them at the loaded images), sent again with every draw: hence the many uploads.
 - **The 2D never touches VU1.** It is the EE primitive library (render/exprim.c: ExSortPrim and friends, the text in
   system/sztext.c and game/szmsg.c, windows in campaign/taku_ui.c and duel/szduel_window.c): ordered tables of GS
   primitives sent on PATH2/3. Modes seen: sprites and strips, textures 4- and 8-bit palettized (CT16/CT32 palettes)
@@ -62,8 +70,12 @@ pixel difference per screen), as the fusion tint was checked.
 ## Steps
 
 1. Draw list + texture cache + D3D11 backend, empty hooks; switch `DOTR_NATIVE=1` (off by default).
-2. 2D: exprim sprites/strips/fills, text, windows: title art, menu, dialogue, name entry, board UI. Compare per screen.
-3. Models: the RhModel/SzModel draw: vertices to GPU buffers once, transform and fog in a vertex shader: the menu and
+2. 2D: note that the game writes its 2D primitives as GS register lists itself (exprim's sources are GIF-tagged
+   register data; textures are GS memory addresses), so native 2D means reading those lists plus the texture cache
+   keyed by the game's uploads. exprim sprites/strips/fills, text, windows: title art, menu, dialogue, name entry, board UI. Compare per screen.
+3. Models: methods 0x030 and 0x1A4 first (everything up to and including the board), checked against the
+   interpreter batch by batch (same GS vertices out for the same VU memory in), then 0x580/0x6D4, the lit ones last
+   (battles). The RhModel/SzModel draw: vertices to GPU buffers once, transform and fog in a vertex shader: the menu and
    dialogue backdrops first, then the board, then the battles.
 4. Screen effects (blur, soft focus, frame to texture) as render-to-texture passes, when a screen uses them.
 5. Retire the VU1 and GS emulation for what the native path covers.

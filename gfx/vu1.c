@@ -851,7 +851,12 @@ static unsigned int run_begin(runst *st)
     memset(st, 0, sizeof *st);
     st->pc = vu1.tpc & 0x7FF;
     st->cycle = st->start = (cyc_t)vu1.cycles;
-    { extern u32 vu1_stat_entry; vu1_stat_entry = st->pc; }
+    {   /* the stats key: the entry, or for the game's dispatcher at 0 the draw method it jumps to (VU memory word 0,
+         * RhVu1Mac_ChangeDrawMethod: 0x30 0xE8 0x1A4 0x274 0x580 0x6D4, pair indices) */
+        extern u32 vu1_stat_entry;
+        u32 m; memcpy(&m, vu1.mem, 4);
+        vu1_stat_entry = st->pc ? st->pc : (m & 0x7FF);
+    }
     vu1.vf[0].u[0] = vu1.vf[0].u[1] = vu1.vf[0].u[2] = 0; vu1.vf[0].f[3] = 1.0f;
     vu1.vi[0] = 0;
     {   /* ready times already past are "now": keeps every stored time close to the cycle counter */
@@ -881,7 +886,7 @@ void vu1_stats_field(void)
             int best = -1;
             for (k = 0; k < 0x800; k++) if (ent_runs[k] && (best < 0 || ent_pairs[k] > ent_pairs[best])) best = k;
             if (best < 0) break;
-            hw_log(2, "vu1 stats:   entry %04x: %u runs, %.0f pairs per run, %.0f%% of pairs", best * 8, ent_runs[best],
+            hw_log(2, "vu1 stats:   method %03x: %u runs, %.0f pairs per run, %.0f%% of pairs", best, ent_runs[best],
                    (double)ent_pairs[best] / ent_runs[best], st_pairs ? 100.0 * ent_pairs[best] / st_pairs : 0.0);
             ent_runs[best] = 0;
         }
