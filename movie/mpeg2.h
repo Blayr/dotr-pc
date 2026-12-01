@@ -1,5 +1,5 @@
-/* mpeg2.h - MPEG-2 video decoding through Windows' own decoder (Media Foundation MFT, part of Windows; no
- * download). Frames come out as RGBA8. */
+/* mpeg2.h - MPEG-2 video decoding: the port's own decoder (mpeg2_sw.c), or with DOTR_MOVIE_DECODER=mf Windows'
+ * (Media Foundation, mpeg2_mf.c). Frames come out as RGBA8. */
 #ifndef DOTR_MPEG2_H
 #define DOTR_MPEG2_H
 
@@ -16,5 +16,9 @@ int  mpeg2_feed(mpeg2_dec *d, const uint8_t *data, uint32_t size, int64_t pts90)
 void mpeg2_drain(mpeg2_dec *d);   /* end of stream: deliver the remaining frames */
 void mpeg2_close(mpeg2_dec *d);
 const char *mpeg2_error(void);
+const char *mpeg2_decoder_name(const mpeg2_dec *d);
+int  mpeg2_errors(const mpeg2_dec *d);   /* bitstream errors so far (own decoder) */
+/* test hook (tools/m2vtest.c): each frame's planes (chroma rows (w + 15) / 16 * 8 apart) before the RGBA */
+extern void (*mpeg2_sw_yuv_hook)(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int w, int h);
 
 #endif

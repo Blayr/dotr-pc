@@ -1,5 +1,6 @@
-# Lane G: movies. The disc's PSS files are demuxed here and decoded by Windows' own MPEG-2 decoder.
-add_library(movie STATIC pss.c mpeg2_mf.c movie_run.c)
+# Lane G: movies. The disc's PSS files are demuxed here and decoded by the port's own MPEG-2 decoder (mpeg2_sw.c;
+# DOTR_MOVIE_DECODER=mf: Windows').
+add_library(movie STATIC pss.c mpeg2.c mpeg2_mf.c mpeg2_sw.c movie_run.c)
 target_include_directories(movie PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(movie PUBLIC mfplat mfuuid ole32)
 
@@ -15,3 +16,7 @@ target_link_libraries(movie_game PUBLIC movie gfx snd)
 # Headless check of the in-game loop with a simulated clock/pad/sound: movsim <game.iso> <MOVIE/x.PSS> [skip-at-field]
 add_executable(movsim tools/movsim.c ${CMAKE_SOURCE_DIR}/sound/tools/iso9660.c)
 target_link_libraries(movsim movie)
+
+# The port's own MPEG-2 decoder against reference frames: m2vtest <in.m2v> <ref.yuv> [frames] [out.yuv]
+add_executable(m2vtest tools/m2vtest.c)
+target_link_libraries(m2vtest movie)

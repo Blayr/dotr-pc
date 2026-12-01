@@ -1,4 +1,4 @@
-/* movdump - headless movie check on the owner's disc: demux a PSS, decode the video with Windows' MPEG-2 decoder,
+/* movdump - headless movie check on the owner's disc: demux a PSS, decode the video (movie/mpeg2.c's decoder),
  * save some frames as PNG, the audio as WAV, and compare the timing with the stream's own timestamps.
  *   movdump <game.iso> <MOVIE/OPMV_US.PSS> <out-dir> [prefix]
  * Reads the disc; writes only into out-dir. */

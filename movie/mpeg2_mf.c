@@ -10,7 +10,10 @@
 #include <stdlib.h>
 #include "mpeg2.h"
 
-struct mpeg2_dec {
+typedef struct mf_dec mf_dec;
+void mf_close(mf_dec *d);
+
+struct mf_dec {
     IMFTransform *mft;
     mpeg2_frame_fn fn;
     void *user;
@@ -22,10 +25,10 @@ struct mpeg2_dec {
 };
 
 static char err[160];
-const char *mpeg2_error(void) { return err; }
+const char *mf_error(void) { return err; }
 static int fail(const char *what, HRESULT hr) { snprintf(err, sizeof err, "%s failed (0x%08lx)", what, (unsigned long)hr); return 0; }
 
-static int set_output_type(mpeg2_dec *d)
+static int set_output_type(mf_dec *d)
 {
     DWORD i;
     for (i = 0; ; i++) {
@@ -55,13 +58,13 @@ static int set_output_type(mpeg2_dec *d)
     }
 }
 
-mpeg2_dec *mpeg2_open(int width, int height, double fps, mpeg2_frame_fn fn, void *user)
+mf_dec *mf_open(int width, int height, double fps, mpeg2_frame_fn fn, void *user)
 {
     MFT_REGISTER_TYPE_INFO in = { MFMediaType_Video, MFVideoFormat_MPEG2 };
     IMFActivate **acts = NULL;
     UINT32 n = 0, i;
     IMFMediaType *t = NULL;
-    mpeg2_dec *d;
+    mf_dec *d;
     HRESULT hr;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     hr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
@@ -69,7 +72,7 @@ mpeg2_dec *mpeg2_open(int width, int height, double fps, mpeg2_frame_fn fn, void
     hr = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
                    &in, NULL, &acts, &n);
     if (FAILED(hr) || !n) { fail("finding the Windows MPEG-2 decoder", hr); return NULL; }
-    d = (mpeg2_dec *)calloc(1, sizeof *d);
+    d = (mf_dec *)calloc(1, sizeof *d);
     d->fn = fn; d->user = user;
     hr = IMFActivate_ActivateObject(acts[0], &IID_IMFTransform, (void **)&d->mft);
     for (i = 0; i < n; i++) IMFActivate_Release(acts[i]);
@@ -86,8 +89,8 @@ mpeg2_dec *mpeg2_open(int width, int height, double fps, mpeg2_frame_fn fn, void
     }
     hr = IMFTransform_SetInputType(d->mft, 0, t, 0);
     IMFMediaType_Release(t);
-    if (FAILED(hr)) { fail("SetInputType", hr); mpeg2_close(d); return NULL; }
-    if (!set_output_type(d)) { mpeg2_close(d); return NULL; }
+    if (FAILED(hr)) { fail("SetInputType", hr); mf_close(d); return NULL; }
+    if (!set_output_type(d)) { mf_close(d); return NULL; }
     IMFTransform_ProcessMessage(d->mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     IMFTransform_ProcessMessage(d->mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     return d;
@@ -96,7 +99,7 @@ mpeg2_dec *mpeg2_open(int width, int height, double fps, mpeg2_frame_fn fn, void
 static inline uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
 /* NV12 (BT.601, studio range, as MPEG-2 video) -> RGBA */
-static void nv12_to_rgba(mpeg2_dec *d, const BYTE *y_plane, LONG pitch, int plane_h)
+static void nv12_to_rgba(mf_dec *d, const BYTE *y_plane, LONG pitch, int plane_h)
 {
     int x, y;
     const BYTE *uv_plane = y_plane + (size_t)pitch * plane_h;
@@ -111,7 +114,7 @@ static void nv12_to_rgba(mpeg2_dec *d, const BYTE *y_plane, LONG pitch, int plan
     }
 }
 
-static void pull_outputs(mpeg2_dec *d)
+static void pull_outputs(mf_dec *d)
 {
     for (;;) {
         MFT_OUTPUT_DATA_BUFFER ob;
@@ -164,7 +167,7 @@ static void pull_outputs(mpeg2_dec *d)
     }
 }
 
-int mpeg2_feed(mpeg2_dec *d, const uint8_t *data, uint32_t size, int64_t pts90)
+int mf_feed(mf_dec *d, const uint8_t *data, uint32_t size, int64_t pts90)
 {
     IMFSample *s = NULL;
     IMFMediaBuffer *b = NULL;
@@ -190,14 +193,14 @@ int mpeg2_feed(mpeg2_dec *d, const uint8_t *data, uint32_t size, int64_t pts90)
     return 1;
 }
 
-void mpeg2_drain(mpeg2_dec *d)
+void mf_drain(mf_dec *d)
 {
     IMFTransform_ProcessMessage(d->mft, MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
     IMFTransform_ProcessMessage(d->mft, MFT_MESSAGE_COMMAND_DRAIN, 0);
     pull_outputs(d);
 }
 
-void mpeg2_close(mpeg2_dec *d)
+void mf_close(mf_dec *d)
 {
     if (!d) return;
     if (d->mft) IMFTransform_Release(d->mft);
