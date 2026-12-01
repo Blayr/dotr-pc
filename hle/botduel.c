@@ -30,7 +30,7 @@ void rt_bot_tick(void)
             int k;
             slot = 2;
             d[0] = 16; d[1] = 0;
-            for (k = 0; k < 16; k++) cards[k] = (u16)(k % 4 == 0 ? 5 : k % 4 == 1 ? 6 : k % 4 == 2 ? 7 : 12);
+            for (k = 0; k < 16; k++) cards[k] = (u16)SzData_GetConstDeck(k, 0);   /* the pictures SzText_LoadMerge 10 loads */
             for (k = 0; k < 5; k++) extra[k] = 0xFFFF;
             SzGame_SetMenuNum(15, 0);
             SzGame_Push(15, 1);
@@ -40,7 +40,11 @@ void rt_bot_tick(void)
         if (slot) {
             static int last = -99;
             int m = (int)SzGame_GetMode(0);
-            if (m != last) { rt_log(2, "slot test: game mode %d", m); last = m; }
+            if (m != last) {
+                rt_log(2, "slot test: game mode %d", m);
+                if (m == 15 && slot == 2) { slot = 3; SzText_LoadMerge(10, 1); }   /* the reel cards' pictures (after the mode's own loads) */
+                last = m;
+            }
             return;
         }
     }
