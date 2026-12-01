@@ -180,6 +180,7 @@ static struct { short card, kind; } ent[NCARDS * 5];
 static int nent;
 static uint8_t terrain0[49];
 static int terrain_need = -1;
+static int kind_strong;
 static int trib_near, trib_down, lead_card = -1, lead_type = -1, lead_saved, lead_card0, lead_kind0;
 static int st = S_WAIT, cards[NCARDS], ncards, ci_, kind, place_i, wait, done_frames, tribute[3], trib_side[3], ntrib, retry_battle;
 static uint8_t *test_unit, *made[16];
@@ -473,7 +474,12 @@ void effectsweep_tick(void)
                 trib_side[ntrib - 1] = IS_ATTACK(kind) || test == 0x1A || ((code >> 6) & 3) != 1 ? 1 : 0;
             }
         }
-        if (kind == K_DESTROY) {   /* an opponent it loses to: the first monster with 4,000 attack or more, on side 1 */
+        if (IS_ATTACK(kind)) {   /* class 5 (Kuriboh's: no damage to its owner when it loses): an opponent it loses to */
+            uint32_t code = 0, param = 0;
+            card_effect(ent[ci_].card, 0, &code, &param);
+            if ((code >> 8) == 5) { ntrib = 0; trib_near = 0; kind_strong = 1; } else kind_strong = 0;
+        }
+        if (kind == K_DESTROY || (IS_ATTACK(kind) && kind_strong)) {   /* an opponent it loses to: the first monster with 4,000 attack or more, on side 1 */
             int t = tribute_for((4000 << 16) | 0x24);
             if (t >= 0 && ntrib < 3) { tribute[ntrib] = t; trib_side[ntrib] = 1; ntrib++; }
         }
@@ -625,6 +631,10 @@ void effectsweep_tick(void)
         if (IS_ATTACK(kind)) {   /* class 1 battle effects strip the opponent's bonuses: give it some to strip (+500) */
             uint32_t code = 0, param = 0;
             card_effect(ent[ci_].card, 0, &code, &param);
+            if ((code >> 8) == 2) {   /* terrain painters: the board's terrain set to another value first, so the change shows */
+                int i, v = (int)(param & 0xFFFF) == 0 ? 1 : 0;
+                for (i = 0; i < 49; i++) *(uint8_t *)(uintptr_t)(0x00318E60u + (uint32_t)i * 0x1C + 0x16) = (uint8_t)v;
+            }
             if ((code >> 8) == 1) {
                 uint8_t *o = ntrib && trib_side[0] == 1 && !trib_down && made[NBOARD] ? made[NBOARD] : made[B_DEFENDER];
                 if (o) { *(int16_t *)(o + 0x38) += 500; *(int16_t *)(o + 0x3A) += 500; }
@@ -686,7 +696,7 @@ void effectsweep_tick(void)
              * cell, Chk_TrapA, then the battle and the traps it sets off) */
             uint8_t *mover = kind == K_TRAP ? made[B_ATTACKER] : test_unit;   /* a battle flip: the face-down card attacks */
             uint8_t *target = kind == K_POWERUP ? made[B_EQUIP_TARGET] : made[B_DEFENDER];
-            if (kind == K_DESTROY && ntrib && made[NBOARD + ntrib - 1]) target = made[NBOARD + ntrib - 1];   /* the 4,000-attack one */
+            if ((kind == K_DESTROY || (IS_ATTACK(kind) && kind_strong)) && ntrib && made[NBOARD + ntrib - 1]) target = made[NBOARD + ntrib - 1];   /* the 4,000-attack one */
             else if ((IS_ATTACK(kind) || kind == K_FLIP_BATTLE) && ntrib && trib_side[0] == 1 && !trib_down && made[NBOARD])
                 target = made[NBOARD];
             if (!mover || !target) { measure_reset(); write_line("no-board"); st = S_NEXT; return; }

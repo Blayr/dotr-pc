@@ -104,7 +104,9 @@ rules.json).
 December 2026, Steam Deck, `--fast`, every effect slot (512 runs, `captures/effectsweep/effectsweep-final-*.csv` locally):
 all finish, none hangs. Seen doing something on the board: 122 of 123 flip effects, all magic (69), power-ups (49),
 rituals (24), traps (29) and standby nature effects (13), 38 of 39 destruction effects, 15 of 36 continuous effects.
-Battle effects (45) act inside the battle's sums and need comparing with a plain battle; continuous effects that are
+Battle effects (45) act inside the battle's sums, so each is fought twice, the second time with its entry blanked
+("attack-plain", column vs_without_effect): all 45 differ (class 5 against an opponent it loses to, terrain painters
+on another terrain, class 1 against an opponent with bonuses to strip); continuous effects that are
 looked up at another event are staged at it ("continuous-probe": Temple of Skulls stops Dark Hole, Ancient Tree of
 Enlightenment stops Mirror Force); end-phase rules and passive ones are listed, not run. Median frame 15 ms; the worst
 single frames, 57-72 ms, come and go between runs. Cards are judged by their effect entries in the game's tables, not
