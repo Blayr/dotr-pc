@@ -12,6 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 LLVM = os.path.join(os.environ.get('DOTR_VS', r'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'),
                     r'VC\Tools\Llvm\bin\clang.exe')
+if not os.path.exists(LLVM):   # Linux (the build container): clang on PATH
+    import shutil
+    LLVM = shutil.which('clang') or shutil.which('clang.exe') or LLVM
 TARGETS = {
     'ee': ['--target=mipsel-unknown-linux-gnu'],
     'pc': ['--target=i686-pc-windows-msvc'],

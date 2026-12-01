@@ -13,12 +13,23 @@ find_program(DOTR_FXC NAMES fxc.exe HINTS ${DOTR_FXC_CANDIDATES})
 if(NOT DOTR_FXC AND DOTR_FXC_CANDIDATES)
   list(GET DOTR_FXC_CANDIDATES 0 DOTR_FXC)
 endif()
+# No fxc (Linux, the build container): the shaders fxc compiled, kept in gpu/prebuilt/ (gpu/fxc_prebuilt.py checks the
+# HLSL has not changed since). -DDOTR_FXC=prebuilt asks for them on Windows too.
+find_package(Python3 COMPONENTS Interpreter)
+if(DOTR_FXC AND NOT DOTR_FXC MATCHES "prebuilt$")
+  set(FXC_CMD "${DOTR_FXC}")
+elseif(Python3_FOUND)
+  set(FXC_CMD ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gpu/fxc_prebuilt.py)
+  message(STATUS "Shaders: prebuilt (gfx/gpu/prebuilt)")
+else()
+  message(FATAL_ERROR "Neither fxc (the Windows SDK) nor Python for the prebuilt shaders")
+endif()
 set(GPU_SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/gpu)
 set(GPU_SHADER_HEADERS "")
 foreach(sh upload readout copy clutload)
   add_custom_command(OUTPUT ${GPU_SHADER_DIR}/${sh}_cs.h
     COMMAND ${CMAKE_COMMAND} -E make_directory ${GPU_SHADER_DIR}
-    COMMAND "${DOTR_FXC}" -nologo -O3 -T cs_5_0 -E main -Vn g_${sh}_cs -Fh ${GPU_SHADER_DIR}/${sh}_cs.h
+    COMMAND ${FXC_CMD} -nologo -O3 -T cs_5_0 -E main -Vn g_${sh}_cs -Fh ${GPU_SHADER_DIR}/${sh}_cs.h
             ${CMAKE_CURRENT_SOURCE_DIR}/gpu/${sh}.hlsl
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/${sh}.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/gpu/gs_mem.hlsli
     COMMENT "fxc: gpu/${sh}.hlsl")
@@ -26,7 +37,7 @@ foreach(sh upload readout copy clutload)
 endforeach()
 add_custom_command(OUTPUT ${GPU_SHADER_DIR}/readout_tex_cs.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${GPU_SHADER_DIR}
-  COMMAND "${DOTR_FXC}" -nologo -O3 -DTO_TEXTURE=1 -T cs_5_0 -E main -Vn g_readout_tex_cs -Fh ${GPU_SHADER_DIR}/readout_tex_cs.h
+  COMMAND ${FXC_CMD} -nologo -O3 -DTO_TEXTURE=1 -T cs_5_0 -E main -Vn g_readout_tex_cs -Fh ${GPU_SHADER_DIR}/readout_tex_cs.h
           ${CMAKE_CURRENT_SOURCE_DIR}/gpu/readout.hlsl
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/readout.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/gpu/gs_mem.hlsli
   COMMENT "fxc: gpu/readout.hlsl (texture)")
@@ -42,7 +53,7 @@ foreach(v vs ps ps_direct)
   endif()
   add_custom_command(OUTPUT ${GPU_SHADER_DIR}/draw_${v}.h
     COMMAND ${CMAKE_COMMAND} -E make_directory ${GPU_SHADER_DIR}
-    COMMAND "${DOTR_FXC}" -nologo -O3 -Gis ${defs} -T ${st}_5_0 -E ${st}_main -Vn g_draw_${v} -Fh ${GPU_SHADER_DIR}/draw_${v}.h
+    COMMAND ${FXC_CMD} -nologo -O3 -Gis ${defs} -T ${st}_5_0 -E ${st}_main -Vn g_draw_${v} -Fh ${GPU_SHADER_DIR}/draw_${v}.h
             ${CMAKE_CURRENT_SOURCE_DIR}/gpu/draw.hlsl
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/draw.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/gpu/gs_mem.hlsli
     COMMENT "fxc: gpu/draw.hlsl (${v})")
@@ -59,7 +70,7 @@ foreach(fe "fast_vs;fast_draw;vs_5_0;vs_main" "fast_ps;fast_draw;ps_5_0;ps_main"
   list(GET fe 3 entry)
   add_custom_command(OUTPUT ${GPU_SHADER_DIR}/${out}.h
     COMMAND ${CMAKE_COMMAND} -E make_directory ${GPU_SHADER_DIR}
-    COMMAND "${DOTR_FXC}" -nologo -O3 -T ${prof} -E ${entry} -Vn g_${out} -Fh ${GPU_SHADER_DIR}/${out}.h
+    COMMAND ${FXC_CMD} -nologo -O3 -T ${prof} -E ${entry} -Vn g_${out} -Fh ${GPU_SHADER_DIR}/${out}.h
             ${CMAKE_CURRENT_SOURCE_DIR}/gpu/${src}.hlsl
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/${src}.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/gpu/gs_mem.hlsli
     COMMENT "fxc: gpu/${src}.hlsl (${entry})")

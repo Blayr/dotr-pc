@@ -3,6 +3,32 @@
 You need your own USA disc of the game as a disc image (`Yu-Gi-Oh! The Duelists of the Roses (USA).iso`, the
 executable `SLUS_205.15` inside has sha1 `bee9fc13d12ab2818822d905d820320fc6427f23`).
 
+## The easy way: tools/dotr_build.py
+
+One tool, in a window or on the command line, from your disc image to a game folder:
+
+    python3 tools/dotr_build.py                       (the window: pick the .iso, it is checked; tick mods; Build)
+    python3 tools/dotr_build.py --iso "your.iso" --out DotR-PC --mod fusion_tint --accept-microsoft-license
+    python3 tools/dotr_build.py --out DotR-PC --mods-only --mod battle_flip      (change mods, no new build)
+    python3 tools/dotr_build.py --help
+
+It runs the whole chain below in a build container (`tools/build/Containerfile`, made on your machine the first time:
+the decompilation's compilers, clang-cl 23 for 32-bit Windows, the Windows SDK fetched by xwin, which is why it asks
+you to accept Microsoft's licence terms once), or with `--engine native` on Linux without a container (the same
+toolchain in `~/.local/share/dotr-build`, set up by `tools/build/setup-toolchain.sh`; the tool lists the apt packages
+it is missing). `tools/build/inside.sh` is the pipeline itself: check the disc, fetch the decompilation and
+decomp-kit at their pinned commits, build the decompilation (it must rebuild `SLUS_205.15` byte-exact), snapshot it,
+generate, compile, put the game folder together and write `DotR-PC.ini` (the disc and the mods).
+
+- Needs: Python 3.8+ and Docker or Podman (Linux: `sudo apt install podman`; Windows: Docker Desktop or Podman
+  Desktop), or on Linux the native packages. The window needs tkinter (Debian: `python3-tk`).
+- The first build takes long (about 2 GB of downloads, the decompilation, the port generator); the working folder is
+  kept (the `dotr-build-work` volume, or `~/.local/share/dotr-build/work`), so later builds redo only what changed.
+- No fxc in the container: the GPU shaders come from `gfx/gpu/prebuilt/` (fxc's output, checked against the HLSL by
+  `gfx/gpu/fxc_prebuilt.py`; after changing a shader, compile with fxc and run `fxc_prebuilt.py --update <dir>`).
+- Not yet: a native Windows build without a container (the decomp's toolchain is Linux tools; WSL with Ubuntu can run
+  the native mode). The steps below are the developer route on Windows.
+
 ## Prerequisites
 
 - **Windows 10/11 (x64)** with the **Visual Studio 2022 Build Tools** (workload "Desktop development with C++",
