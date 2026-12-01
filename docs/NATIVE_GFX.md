@@ -70,8 +70,21 @@ position (integers). Per vertex out (3 qwords, then one `xgkick` per batch):
 - fog: f = clamp(fogscale - k * p.w) into XYZF's F;
 - texture: STQ = (s, t, 1) * q.
 
-The skinned loop (0x09D-0x0E0) reads a weight pair per vertex and blends two matrices' results. 0x1A4 is the same
-with the clip test (`clipw`) and the triangle-culling that goes with it, to be read next.
+The skinned loop (0x09D-0x0E0) reads a weight pair per vertex and blends two matrices' results.
+
+## Method 0x1A4, read
+
+The same transform, colour, fog and texture as 0x030, plus:
+
+- a clip test per vertex: p2 = M2 * (x, y, z, 1) with the second matrix (qwords 68-71), `clipw` against two w bounds
+  (the constant at 82 and one derived from p2.z), the last three vertices' flags combined (`fcand 0x40f`); when a
+  triangle of the strip fails, its third vertex gets the ADC bit (0x8000) in XYZF, so the GS does not draw that
+  triangle. **The PS2 drops whole triangles, it does not clip them**: a native renderer must drop the same ones (a
+  per-triangle test), not let the GPU clip, or the screen edges differ;
+- the transformed positions are written back over the input (the skinned path too);
+- after the batch, word 90 of VU memory: when not 0, a second pass at that address (`jr`), e.g. 0x35C.
+
+The skinned loop (0x211-0x26F) is 0x09D's with the clip test.
 
 ## Design
 
