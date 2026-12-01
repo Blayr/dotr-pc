@@ -1,0 +1,6 @@
+# The effect sweep's duel (runtime/effectsweep.c, DOTR_EFFECT_SWEEP): side 0 is the human seat, so its turn waits
+# for input and the sweep runs every effect then; the sweep sets the board itself before each card.
+seed 3
+decks 48 49
+human 0
+lp 8000 8000

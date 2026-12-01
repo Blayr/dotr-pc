@@ -335,6 +335,12 @@
    "why": "experiments: a new unit holding a pending fusion result is marked (violet body)",
    "old": "            return (int)unit;\n",
    "new": "            { void rt_fusion_added(void *unit); rt_fusion_added(unit); }   /* experiments */\n            return (int)unit;\n"
+  },
+  {
+   "file": "rules_ta_effects_1.c",
+   "why": "Ta_Eff_005 (Raigeki and the other cross-shaped strikes) reads 'failed' uninitialised once its bolts are done (state 0xFF): the PS2's register held a large value there, so the effect kept checking for its bolts to end and finished; zero-initialised (the port's -ftrivial-auto-var-init=zero) the state counter ran past 0xFF and the effect never ended (found by the effect sweep, runtime/effectsweep.c)",
+   "old": "    s32 failed;\n    Request_00257AA0 eventData;",
+   "new": "    s32 failed = 4;   /* port: was read uninitialised once the strikes are done (see rules.json) */\n    Request_00257AA0 eventData;"
   }
  ],
  "cut_why": "the PSS movie player (movie_play and everything only it reaches) is lane C movie/movie_play.c",

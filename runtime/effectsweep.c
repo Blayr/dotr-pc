@@ -1,0 +1,397 @@
+/*
+ * The effect sweep: every card effect, one after another, run on a duel board and measured (as the animation
+ * sweep, runtime/animsweep.c, does battle animations).
+ *
+ *   set DOTR_EFFECT_SWEEP=all            (or <from>-<to>, card numbers, or a list <n>,<n>,...)
+ *   DotR.exe --boot --headless --fast --scenario scenarios\effect_board.txt
+ *   (or DotR_GUI.exe --scenario scenarios\effect_board.txt with it set: watch them)
+ *
+ * The cards with an effect, from the game's own tables (the card's effect entries: SzDuel_InitCardInfo's source):
+ *   monster  a flip effect (entry 3)           magic    entry 0          ritual   entry 0 (its tributes put out)
+ *   power-up (equip) and traps are listed with result "not-run" for now.
+ * For each one, on side 0's turn with the board calm: the board is set again (every unit but the leaders taken off,
+ * then side 1's three monsters, side 0's two, the ritual's tributes), life points 8000 each, the card put face down in
+ * front of side 0's leader, then opened as a player opens a card in place (its "open" bit, the duel's state 0x38:
+ * SzDuel_Act calls Ta_Open, which starts the effect chain: the flip effect, Ta_Eff_101 and Ta_Do_Magic for magic,
+ * the ritual summon). Every game frame until the chain and its visual effects are done is measured as the animation
+ * sweep measures (frame time; with --fast what the frame costs), with what came of it: the units on the board and
+ * the life points after.
+ *
+ * One line per card in Logs\DotR-PC-effectsweep-<time>.csv; an effect with a frame over 25 ms (paced: 50 ms), over 1,500 float traps in
+ * 30 frames, or that did not finish goes to Logs\DotR-PC-issues.txt too. The run exits when it is done.
+ * Called from hle/botduel.c rt_bot_tick (Main_LoopProc, every game frame, before SzGame_ModeAct).
+ */
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include "runtime.h"
+#include "hle_rt.h"
+
+#ifdef DOTR_NO_GAME
+void effectsweep_tick(void) {}
+#else
+
+extern void *SzDuel_GetCardConstInfo(int card);
+extern void *SzDuel_AddUnit(int side, int x, int z, int card, int leader);
+extern int SzDuel_DelUnit(int side, int unit);
+extern int SzDuel_GetMapUnitID(int x, int z);
+extern int SzDuel_GetUnit(int side, int unit);
+extern int SzDuel_SetPlayerCur(int player, int x, int z);
+extern void TaUtil_DoOpen(int side, int unit, int flip);
+extern void Ta_GetCeremSacrifice(int *buf, int card);
+extern int SzModel_IsModelLoading(int index);
+extern void *SzView_InqRequest(int owner, int target);
+extern int SzEffect_IsUse2(int kind, int card);
+extern long long SzGame_GetMode(int which);
+
+void *rt_open_logfile(const char *prefix, const char *ext);         /* runtime/report.c */
+const char *rt_card_name(int card, char *out, int cap);              /* runtime/report.c */
+void issue_note(const char *fmt, ...);                               /* runtime/report.c */
+uintptr_t ee_fp_top_site(unsigned *n);                               /* runtime/eefloat.c */
+void crash_where(uintptr_t a, char *out, int n);                     /* runtime/crash.c */
+const char *rc_current_module(void);
+int rt_scn_ready(void);                                              /* runtime/scenario.c */
+extern volatile unsigned ee_fp_traps_game, ee_fp_traps_other;
+extern double gfx_t_vu1, gfx_t_gif_in_vu1;
+extern volatile unsigned vu1_interp_runs;
+
+#define DUEL        0x00317490u
+#define D8(o)       (*(volatile uint8_t *)(uintptr_t)(DUEL + (o)))
+#define D32(o)      (*(volatile uint32_t *)(uintptr_t)(DUEL + (o)))
+#define SIDE(s)     (DUEL + (uint32_t)(s) * 0x350u)
+#define LP(s)       (*(volatile uint16_t *)(uintptr_t)(SIDE(s) + 0x33A))
+#define ACT         D8(0xD57)
+#define TURN        D8(0xD54)
+#define EFFECTS_LO  ((const uint32_t *)(uintptr_t)0x002C9DF0u)   /* cards below 0x2AB: [index][5] {code, param} */
+#define EFFECTS_HI  ((const uint32_t *)(uintptr_t)0x002CC5F0u)   /* cards 0x2AB on: [index] {code, param} */
+#define NCARDS      0x356
+
+enum { K_NONE, K_FLIP, K_MAGIC, K_RITUAL, K_POWERUP, K_TRAP };
+static const char *kname[] = { "-", "flip", "magic", "ritual", "power-up", "trap" };
+
+/* the card's effect entry (code, param) in slot k; 0 when it has none */
+static int card_effect(int card, int k, uint32_t *code, uint32_t *param)
+{
+    const uint8_t *ci = card >= 0 && card < NCARDS ? (const uint8_t *)SzDuel_GetCardConstInfo(card) : NULL;
+    uint16_t idx;
+    const uint32_t *e;
+    if (!ci) return 0;
+    idx = *(const uint16_t *)(ci + 4);
+    if (idx == 0xFFFF) return 0;
+    if (card >= 0x2AB) { if (k) return 0; e = EFFECTS_HI + idx * 2; }
+    else e = EFFECTS_LO + (idx * 5 + k) * 2;
+    if (e[0] == 0xFFFFFFFFu && e[1] == 0xFFFFFFFFu) return 0;
+    *code = e[0]; *param = e[1];
+    return 1;
+}
+
+static int card_kind(int card)
+{
+    const uint8_t *ci = card >= 0 && card < NCARDS && card != 0x29F ? (const uint8_t *)SzDuel_GetCardConstInfo(card) : NULL;
+    uint32_t c, p;
+    if (!ci) return K_NONE;
+    switch (ci[0] >> 5) {
+    case 0: return card_effect(card, 3, &c, &p) ? K_FLIP : K_NONE;
+    case 1: return card_effect(card, 0, &c, &p) ? K_MAGIC : K_NONE;
+    case 2: return K_POWERUP;
+    case 3: case 4: return K_TRAP;
+    case 5: return K_RITUAL;
+    }
+    return K_NONE;
+}
+
+/* the board each effect runs on: side 1's monsters (targets), side 0's (for power-ups, support magic) */
+static const struct { int side, card, x, z; } board[] = {
+    { 1, 35, 2, 2 }, { 1, 293, 3, 2 }, { 1, 157, 4, 2 },   /* side 1: Mystical Elf, Feral Imp, Karbonala Warrior */
+    { 0, 21, 2, 4 }, { 0, 36, 4, 4 },                       /* side 0: Baby Dragon, Time Wizard */
+};
+#define NBOARD (int)(sizeof board / sizeof board[0])
+#define TEST_X 3
+#define TEST_Z 5
+
+enum { S_OFF, S_WAIT, S_NEXT, S_CLEAR, S_PLACE, S_TEST, S_SETTLE, S_RUN, S_DONE };
+#define PLACE_EVERY 20     /* game frames between units (their models load one at a time) */
+#define SETTLE      30     /* calm frames before the card is opened */
+#define RUN_MAX     1800   /* frames an effect may take */
+
+static int st = S_WAIT, cards[NCARDS], ncards, ci_, kind, place_i, wait, done_frames, tribute[3], ntrib;
+static uint8_t *test_unit;
+static FILE *csv;
+static double t_last, worst, sum, vu1_0, vg0, vu1_max;
+static unsigned frames, traps0, traps_peak, traps_window, win_frames, interp0, site_n, swept, flagged, not_run;
+static uintptr_t site;
+
+static unsigned traps_now(void) { return ee_fp_traps_game + ee_fp_traps_other; }
+
+static void measure_reset(void)
+{
+    frames = 0; worst = sum = vu1_max = 0; done_frames = 0;
+    traps0 = traps_window = traps_now(); win_frames = 0; traps_peak = 0;
+    vu1_0 = gfx_t_vu1; vg0 = gfx_t_gif_in_vu1; interp0 = vu1_interp_runs;
+    ee_fp_top_site(&site_n);
+    site = 0; site_n = 0;
+}
+
+static int units_on_board(int side)
+{
+    int x, z, n = 0, id;
+    for (x = 0; x < 7; x++)
+        for (z = 0; z < 7; z++)
+            if ((id = SzDuel_GetMapUnitID(x, z)) >= 0 && (id >> 8) == side && (id & 0xFF) != 0) n++;
+    return n;
+}
+
+static int calm(void)   /* side 0's turn, nothing running: what the board looks like waiting for the player */
+{
+    return SzGame_GetMode(0) == 1 && TURN == 0 && ACT == 0x18 && !D32(0xC5C) && !D32(0xC60) && !D32(0xC64) &&
+           !D32(0xC68) && !D32(0xC6C) && !D32(0xC70) && !D32(0xC74) && (D32(0xC78) == 0 || D32(0xC78) == 0xFFFFFFFFu) && SzEffect_IsUse2(-1, -1) == 0 &&
+           SzView_InqRequest(-1, -1) == NULL;
+}
+
+static void write_line(const char *how)
+{
+    char name[96], where[400] = "";
+    int card = cards[ci_];
+    uint32_t code = 0, param = 0;
+    double avg = frames ? sum / frames : 0.0;
+    unsigned traps = traps_now() - traps0;
+    rt_card_name(card, name, sizeof name);
+    card_effect(card, kind == K_FLIP ? 3 : 0, &code, &param);
+    if (site) crash_where(site, where, sizeof where);
+    if (csv) {
+        fprintf(csv, "%d,\"%s\",%s,%08x,%08x,%s,%s,%u,%.2f,%.2f,%.2f,%u,%u,\"%s\",%u,%d,%d,%u,%u\n", card, name, kname[kind],
+                code, param, rc_current_module() ? rc_current_module() : "-", how, frames, worst, avg, vu1_max, traps,
+                traps_peak, where, vu1_interp_runs - interp0, units_on_board(0), units_on_board(1), LP(0), LP(1));
+        fflush(csv);
+    }
+    if (!strcmp(how, "not-run")) { not_run++; return; }
+    swept++;
+    /* unpaced (--fast) a frame costs what it takes, so over 25 ms is slow; paced every frame lasts its 33 ms, and one
+     * over 50 ms missed a picture */
+    if (strcmp(how, "ok") || worst > (rt_fast ? 25.0 : 50.0) || traps_peak > 1500) {
+        flagged++;
+        issue_note("EFFECT card %d, %s (%s, effect %08x %08x): %s; %u frames, worst frame %.1f ms, average %.1f ms, VU1 up to "
+                   "%.1f ms a frame, float traps %u (up to %u in 30 frames)%s%s", card, name, kname[kind], code, param, how,
+                   frames, worst, avg, vu1_max, traps, traps_peak, where[0] ? ", most at " : "", where);
+    }
+    hw_log(2, "effectsweep: card %d %s (%s): %s, %u frames, worst %.1f ms, average %.1f ms, units %d/%d, lp %u/%u", card,
+           name, kname[kind], how, frames, worst, avg, units_on_board(0), units_on_board(1), LP(0), LP(1));
+}
+
+/* an effect that never ended: its chain dropped (the busy words, the effect-running flags F65 b1/b6), the duel back to
+ * waiting for the player, so the next card can run */
+static void unstick(void)
+{
+    static const uint32_t busy[] = { 0xC5C, 0xC60, 0xC64, 0xC68, 0xC6C, 0xC70, 0xC74 };
+    int k;
+    for (k = 0; k < (int)(sizeof busy / sizeof busy[0]); k++) D32(busy[k]) = 0;
+    D8(0xD65) &= (uint8_t)~0x42;
+    D8(0xD66) &= (uint8_t)~0x1C;
+    D32(0x6C8) = 0;
+    ACT = 0x18;
+}
+
+static void parse_list(const char *e)
+{
+    int i, a, b;
+    ncards = 0;
+    if (!strcmp(e, "all")) { for (i = 0; i < NCARDS; i++) cards[ncards++] = i; return; }
+    if (!strchr(e, ',') && sscanf(e, "%d-%d", &a, &b) == 2) {
+        for (i = a; i <= b && i < NCARDS; i++) if (i >= 0) cards[ncards++] = i;
+        return;
+    }
+    while (*e && ncards < NCARDS) {
+        cards[ncards++] = atoi(e);
+        e = strchr(e, ',');
+        if (!e) break;
+        e++;
+    }
+}
+
+void effectsweep_tick(void)
+{
+    double now;
+    if (st == S_OFF) return;
+    if (st == S_WAIT) {
+        static int init;
+        if (!init) {
+            const char *e = getenv("DOTR_EFFECT_SWEEP");
+            init = 1;
+            if (!e || !*e) { st = S_OFF; return; }
+            parse_list(e);
+            hw_log(2, "effectsweep: %d cards to look at", ncards);
+        }
+        if (!rt_scn_ready() || !calm()) {
+            static unsigned last;
+            if (rt_vblanks() - last >= 120) {   /* why it waits */
+                last = rt_vblanks();
+                hw_log(2, "effectsweep: waiting: ready %d mode %d turn %d act %02x busy %x %x %x %x %x %x %x %x effects %d view %p",
+                       rt_scn_ready(), (int)SzGame_GetMode(0), TURN, ACT, D32(0xC5C), D32(0xC60), D32(0xC64), D32(0xC68),
+                       D32(0xC6C), D32(0xC70), D32(0xC74), D32(0xC78), SzEffect_IsUse2(-1, -1), SzView_InqRequest(-1, -1));
+            }
+            wait = 0;
+            return;
+        }
+        if (++wait < 60) return;
+        csv = (FILE *)rt_open_logfile("DotR-PC-effectsweep", "csv");
+        if (csv) {
+            fprintf(csv, "card,name,kind,effect_code,effect_param,module,result,frames,worst_frame_ms,avg_frame_ms,"
+                         "vu1_ms_max_frame,float_traps,traps_peak_30_frames,traps_most_at,vu1_interpreted_programs,"
+                         "units_side0_after,units_side1_after,lp0_after,lp1_after\n");
+            fflush(csv);
+        }
+        ci_ = -1;
+        st = S_NEXT;
+    }
+    now = rt_seconds();
+    switch (st) {
+    case S_NEXT:
+        for (;;) {
+            if (++ci_ >= ncards) { st = S_DONE; return; }
+            kind = card_kind(cards[ci_]);
+            if (kind == K_NONE) continue;
+            if (kind == K_POWERUP || kind == K_TRAP) { measure_reset(); write_line("not-run"); continue; }
+            break;
+        }
+        ntrib = 0;
+        if (kind == K_RITUAL) {   /* the three monsters the ritual takes */
+            int b[3] = { -1, -1, -1 }, k;
+            Ta_GetCeremSacrifice(b, cards[ci_]);
+            for (k = 0; k < 3; k++) if (b[k] >= 0 && b[k] < NCARDS) tribute[ntrib++] = b[k];
+        }
+        st = S_CLEAR;
+        wait = 0;
+        /* fall through */
+    case S_CLEAR:
+        if (!calm()) {
+            if (++wait > 1800) { hw_log(1, "effectsweep: the board never came back to calm; stopping"); st = S_DONE; }
+            return;
+        }
+        {   /* every unit but the leaders off the board */
+            int x, z, id;
+            for (x = 0; x < 7; x++)
+                for (z = 0; z < 7; z++)
+                    if ((id = SzDuel_GetMapUnitID(x, z)) >= 0 && (id & 0xFF) != 0) SzDuel_DelUnit(id >> 8, id & 0xFF);
+        }
+        LP(0) = LP(1) = 8000;
+        place_i = 0;
+        wait = 0;
+        st = S_PLACE;
+        return;
+    case S_PLACE: {   /* the board, one unit at a time, then the ritual's tributes */
+        int side, card, x, z;
+        uint8_t *r;
+        if (++wait < PLACE_EVERY) return;
+        if (place_i < NBOARD) { side = board[place_i].side; card = board[place_i].card; x = board[place_i].x; z = board[place_i].z; }
+        else if (place_i < NBOARD + ntrib) { side = 0; card = tribute[place_i - NBOARD]; x = 1 + 2 * (place_i - NBOARD); z = 3; }
+        else { st = S_TEST; wait = 0; return; }
+        place_i++;
+        wait = 0;
+        r = (uint8_t *)SzDuel_AddUnit(side, x, z, card, 0);
+        if (!r) return;
+        r[0x42] = (uint8_t)x; r[0x43] = (uint8_t)z;
+        TaUtil_DoOpen(side, r[0x45], 1);   /* face up, as the scenario's units */
+        r[0x54] = 0;
+        r[0x56] = (uint8_t)((r[0x56] & ~0x30) | 0x10);
+        return;
+    }
+    case S_TEST:
+        if (++wait < PLACE_EVERY) return;
+        test_unit = (uint8_t *)SzDuel_AddUnit(0, TEST_X, TEST_Z, cards[ci_], 0);
+        if (!test_unit) { measure_reset(); write_line("not-placed"); st = S_NEXT; return; }
+        test_unit[0x42] = TEST_X; test_unit[0x43] = TEST_Z;
+        SzDuel_SetPlayerCur(0, TEST_X, TEST_Z);
+        wait = 0;
+        done_frames = 0;
+        st = S_SETTLE;
+        return;
+    case S_SETTLE:
+        if (++wait > 900) { measure_reset(); write_line("never-calm"); st = S_NEXT; return; }
+        if (!calm() || SzModel_IsModelLoading(test_unit[0x46])) { done_frames = 0; return; }
+        if (++done_frames < SETTLE) return;
+        /* opened as a player confirms a card in place face up: the unit selected, its open bit (status 0x04), the
+         * duel to state 0x38 (SzDuel_Act: Ta_Open, then the end of the move) */
+        D8(0xD55) = 0; D8(0xD56) = test_unit[0x45];
+        D32(0x6C8) = (uint32_t)(uintptr_t)test_unit;
+        D8(0xD66) &= (uint8_t)~0x14;   /* F66 b2, b4 */
+        test_unit[0x57] |= 0x04;
+        ACT = 0x38;
+        measure_reset();
+        t_last = now;
+        st = S_RUN;
+        return;
+    case S_RUN: {
+        double ms = (now - t_last) * 1000.0, v = (gfx_t_vu1 - vu1_0) - (gfx_t_gif_in_vu1 - vg0);
+        unsigned sn;
+        uintptr_t s;
+        t_last = now;
+        frames++;
+        sum += ms;
+        if (ms > worst) worst = ms;
+        if (v > vu1_max) vu1_max = v;
+        vu1_0 = gfx_t_vu1; vg0 = gfx_t_gif_in_vu1;
+        if (++win_frames >= 30) {
+            unsigned t = traps_now();
+            if (t - traps_window > traps_peak) traps_peak = t - traps_window;
+            traps_window = t;
+            win_frames = 0;
+        }
+        s = ee_fp_top_site(&sn);
+        if (s && sn > site_n) { site = s; site_n = sn; }
+        if (SzGame_GetMode(0) != 1) { write_line("duel-ended"); st = S_DONE; return; }
+        if (frames == 600 || frames == RUN_MAX) {   /* a slow one: what it waits on */
+            int k;
+            char ub[400];
+            int len = 0;
+            for (k = 0; k < 2; k++) {
+                int x, z, id;
+                for (x = 0; x < 7; x++) for (z = 0; z < 7; z++)
+                    if ((id = SzDuel_GetMapUnitID(x, z)) >= 0 && (id >> 8) == k && len < 360) {
+                        const uint8_t *u = (const uint8_t *)SzDuel_GetUnit(k, id & 0xFF);
+                        extern int SzDuel_GetUnitCtlRateC(int side, int unit), SzDuel_GetUnitCtlRateM(int side, int unit);
+                        len += snprintf(ub + len, sizeof ub - len, " %d.%d@%d,%d:%02x/m%d%s/c%d/m%d", k, id & 0xFF, x, z,
+                                        u ? u[0x57] : 0, u ? u[0x46] : -1, u && SzModel_IsModelLoading(u[0x46]) ? "L" : "",
+                                        SzDuel_GetUnitCtlRateC(k, id & 0xFF), SzDuel_GetUnitCtlRateM(k, id & 0xFF));
+                    }
+            }
+            hw_log(2, "effectsweep: frame %u of card %d: act %02x d55 %d d56 %d busy %x %x %x %x %x %x %x %x f64-66 %02x %02x %02x "
+                      "effects %d view %p eff %x %x %x %x; units%s", frames, cards[ci_], ACT, D8(0xD55), D8(0xD56), D32(0xC5C),
+                   D32(0xC60), D32(0xC64), D32(0xC68), D32(0xC6C), D32(0xC70), D32(0xC74), D32(0xC78), D8(0xD64), D8(0xD65),
+                   D8(0xD66), SzEffect_IsUse2(-1, -1), SzView_InqRequest(-1, -1), D32(0x6E8), D32(0x6EC), D32(0x6F0),
+                   D32(0x6F4), ub);
+            {   /* the running effect's visual modules (its work area duel+0x700: count at +0x80 bits 1-5, ids at +0x82) */
+                extern int TaEffect_IsLoadModule(void *temp);
+                extern uint8_t *SzEffect_GetModuleInfo(int kind, int id);
+                const uint8_t *t = (const uint8_t *)(uintptr_t)(DUEL + 0x700);
+                int cnt = (t[0x80] >> 1) & 0x1F, m;
+                char mb[160];
+                int ml = 0;
+                for (m = 0; m < cnt && m < 8; m++) {
+                    int id = *(const uint16_t *)(t + 0x82 + 2 * m);
+                    const uint8_t *mi = SzEffect_GetModuleInfo(0, id);
+                    ml += snprintf(mb + ml, sizeof mb - ml, " %03x:%d", id, mi ? mi[0] & 7 : -9);
+                }
+                hw_log(2, "effectsweep: modules ready %d, %d listed:%s", TaEffect_IsLoadModule((void *)t), cnt, mb);
+            }
+        }
+        if (frames > 10 && calm()) {
+            if (++done_frames >= 4) { write_line("ok"); st = S_NEXT; }
+        } else {
+            done_frames = 0;
+            if (frames > RUN_MAX) { write_line(TURN != 0 ? "turn-passed" : "timeout"); unstick(); wait = 0; st = S_NEXT; }
+        }
+        return;
+    }
+    case S_DONE:
+        hw_log(2, "effectsweep: done, %u effects run, %u flagged (Logs\\DotR-PC-issues.txt), %u listed as not run", swept,
+               flagged, not_run);
+        if (csv) fclose(csv);
+        csv = NULL;
+        st = S_OFF;
+        rt_exit(0);
+        return;
+    }
+}
+#endif

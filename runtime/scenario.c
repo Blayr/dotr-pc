@@ -59,6 +59,7 @@ static uint8_t *s_made[24];
 static int s_nmade;
 
 int rt_scn_on(void) { return s_on; }
+int rt_scn_ready(void) { return !s_on || s_placed == 2; }   /* the file's board is up (runtime/effectsweep.c) */
 
 /* a card from the file: a number, or a name ('_' for spaces, case and punctuation ignored); -1 unknown */
 static void squash(const char *in, char *out, int cap)

@@ -13,6 +13,7 @@ void rt_scn_profile_deck(int side);   /* --scenario: its cards into the deck (ru
 #define BOT_START_FRAME 400      /* the boot's file loads are done by then (the Konami logo is up) */
 
 void animsweep_tick(void);   /* runtime/animsweep.c: DOTR_ANIM_SWEEP */
+void effectsweep_tick(void); /* runtime/effectsweep.c: DOTR_EFFECT_SWEEP */
 
 /* called by Main_LoopProc every frame before SzGame_ModeAct (gen/rules.json) */
 void rt_bot_tick(void)
@@ -20,6 +21,7 @@ void rt_bot_tick(void)
     static int started;
     int d0, d1, c0, c1, map;
     animsweep_tick();
+    effectsweep_tick();
     {   /* DOTR_SLOT_TEST=1: straight into the slot machine (game mode 15) with 16 reel cards, for checking its drawing
          * (the campaign puts its cards at CAMPAIGN_WORK_ADDR: count, flags, 3 reels of 21, 5 bonus cards) */
         static int slot = -1;
