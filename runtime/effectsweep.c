@@ -71,12 +71,13 @@ extern volatile unsigned vu1_interp_runs;
 #define NCARDS      0x356
 
 enum { K_NONE, K_FLIP, K_MAGIC, K_RITUAL, K_POWERUP, K_TRAP, K_FLIP_BATTLE, K_ATTACK, K_NATURAL, K_DESTROY, K_PASSIVE,
-       K_CONTINUOUS, K_PROBE };
+       K_CONTINUOUS, K_PROBE, K_ATTACK_BASE };
 static const char *kname[] = { "-", "flip", "magic", "ritual", "power-up", "trap", "flip-battle", "attack", "nature",
-                               "destroyed", "passive", "continuous", "continuous-probe" };
+                               "destroyed", "passive", "continuous", "continuous-probe", "attack-plain" };
 /* the monster effect slot each kind tests (SzDuel_InitCardInfo's five entries): 0 in battle (Manage_AtkEfc), 1 passive
  * (trap-proof and the like), 2 every standby phase (Ta_Do_StandbyPhase), 3 when flipped (Ta_Open, Ta_FinishMove), 4
  * when destroyed (Ta_Manage_DestructionEfc) */
+#define IS_ATTACK(k) ((k) == K_ATTACK || (k) == K_ATTACK_BASE)
 static int slot_of(int k) { return k == K_FLIP || k == K_FLIP_BATTLE ? 3 : k == K_NATURAL || k == K_CONTINUOUS || k == K_PROBE ? 2 : k == K_DESTROY ? 4 : k == K_PASSIVE ? 1 : 0; }
 
 /* the card's effect entry (code, param) in slot k; 0 when it has none */
@@ -182,7 +183,8 @@ static int terrain_need = -1;
 static int trib_near, trib_down, lead_card = -1, lead_type = -1, lead_saved, lead_card0, lead_kind0;
 static int st = S_WAIT, cards[NCARDS], ncards, ci_, kind, place_i, wait, done_frames, tribute[3], trib_side[3], ntrib, retry_battle;
 static uint8_t *test_unit, *made[16];
-static int effects_seen[8], neffects, presses;   /* the effect messages that ran (duel+0x6E8's number) */
+static int effects_seen[8], neffects, presses;
+static char plain_changes[400], vs_col[440];   /* the battle without the effect (K_ATTACK_BASE), for the next row */   /* the effect messages that ran (duel+0x6E8's number) */
 static FILE *csv;
 static double t_last, worst, sum, vu1_0, vg0, vu1_max;
 static unsigned frames, traps0, traps_peak, traps_window, win_frames, interp0, site_n, swept, flagged, not_run;
@@ -231,11 +233,17 @@ static void write_line(const char *how)
     int k, el = 0;
     for (k = 0; k < neffects; k++) el += snprintf(eff + el, sizeof eff - el, "%s%x", k ? " " : "", effects_seen[k]);
     if (strcmp(how, "not-run") && strcmp(how, "not-placed")) board_changes(chg, sizeof chg); else chg[0] = 0;
+    {
+        char vs[440] = "";
+        if (kind == K_ATTACK) snprintf(vs, sizeof vs, "%s%s", !strcmp(plain_changes, chg) ? "same" : "without: ", !strcmp(plain_changes, chg) ? "" : (plain_changes[0] ? plain_changes : "nothing"));
+        if (kind == K_ATTACK_BASE) snprintf(plain_changes, sizeof plain_changes, "%s", chg);
+        snprintf(vs_col, sizeof vs_col, "%s", vs);
+    }
     if (csv) {
-        fprintf(csv, "%d,\"%s\",%s,%08x,%08x,%s,%s,%u,%.2f,%.2f,%.2f,%u,%u,\"%s\",%u,%d,%d,%u,%u,%s,%d,\"%s\"\n", card, name, kname[kind],
+        fprintf(csv, "%d,\"%s\",%s,%08x,%08x,%s,%s,%u,%.2f,%.2f,%.2f,%u,%u,\"%s\",%u,%d,%d,%u,%u,%s,%d,\"%s\",\"%s\"\n", card, name, kname[kind],
                 code, param, rc_current_module() ? rc_current_module() : "-", how, frames, worst, avg, vu1_max, traps,
                 traps_peak, where, vu1_interp_runs - interp0, units_on_board(0), units_on_board(1), LP(0), LP(1),
-                el ? eff : "none", presses, chg);
+                el ? eff : "none", presses, chg, vs_col);
         fflush(csv);
     }
     if (!strcmp(how, "not-run")) { not_run++; return; }
@@ -249,8 +257,8 @@ static void write_line(const char *how)
                    "%.1f ms a frame, float traps %u (up to %u in 30 frames)%s%s", card, name, kname[kind], code, param, how,
                    frames, worst, avg, vu1_max, traps, traps_peak, where[0] ? ", most at " : "", where);
     }
-    hw_log(2, "effectsweep: card %d %s (%s): %s, %u frames, worst %.1f ms, average %.1f ms, effects %s; changed: %s",
-           card, name, kname[kind], how, frames, worst, avg, el ? eff : "none", chg[0] ? chg : "nothing");
+    hw_log(2, "effectsweep: card %d %s (%s): %s, %u frames, worst %.1f ms, average %.1f ms, effects %s; changed: %s%s%s",
+           card, name, kname[kind], how, frames, worst, avg, el ? eff : "none", chg[0] ? chg : "nothing", vs_col[0] ? "; vs plain: " : "", vs_col);
 }
 
 /* an effect that never ended: its chain dropped (the busy words, the effect-running flags F65 b1/b6), the duel back to
@@ -269,7 +277,7 @@ static void unstick(void)
 /* the board as the effects can change it: per unit slot its card, attack/defence bonus (0x38/0x3A), status bits (0x57),
  * square; the life points; the squares' terrain */
 typedef struct { uint16_t card[2][11]; int16_t ap[2][11], dp[2][11]; int eap[2][11], edp[2][11];
-                 uint8_t st[2][11], x[2][11], z[2][11]; uint16_t lp[2];
+                 uint8_t st[2][11], x[2][11], z[2][11]; uint16_t lp[2]; int grave[2];
                  uint8_t field[49]; } board_snap;
 static board_snap before;
 
@@ -290,6 +298,7 @@ static void snap(board_snap *b)
             }
         }
         b->lp[sd] = LP(sd);
+        { extern unsigned char SzDuel_GetGraveCount(int player); b->grave[sd] = SzDuel_GetGraveCount(sd); }
     }
     for (i = 0; i < 49; i++) b->field[i] = *(const uint8_t *)(uintptr_t)(0x00318E60u + (uint32_t)i * 0x1C + 0x16);
 }
@@ -319,6 +328,8 @@ static void board_changes(char *out, int cap)
         }
     for (sd = 0; sd < 2; sd++)
         if (before.lp[sd] != now.lp[sd] && n < cap - 20) n += snprintf(out + n, cap - n, "lp%d%+d; ", sd, (int)now.lp[sd] - before.lp[sd]);
+    for (sd = 0; sd < 2; sd++)
+        if (before.grave[sd] != now.grave[sd] && n < cap - 20) n += snprintf(out + n, cap - n, "grave%d%+d; ", sd, now.grave[sd] - before.grave[sd]);
     for (i = 0; i < 49; i++) f += before.field[i] != now.field[i];
     if (f && n < cap - 20) n += snprintf(out + n, cap - n, "field %d; ", f);
     if (n >= 2) out[n - 2] = 0;
@@ -371,6 +382,7 @@ void effectsweep_tick(void)
                                     if (!(cl == 0xC || cl == 0xD || cl == 0x46 || cl == 0x4D || cl == 0x4E || cl == 0x53 || cl == 0x54))
                                         kk = K_CONTINUOUS;
                                 }
+                                if (kk == K_ATTACK) { ent[nent].card = (short)card; ent[nent++].kind = K_ATTACK_BASE; }   /* the same battle without it first */
                                 ent[nent].card = (short)card; ent[nent++].kind = (short)kk;
                                 if (kk == K_CONTINUOUS) { ent[nent].card = (short)card; ent[nent++].kind = K_PROBE; }   /* its event */
                             }
@@ -395,7 +407,7 @@ void effectsweep_tick(void)
         if (csv) {
             fprintf(csv, "card,name,kind,effect_code,effect_param,module,result,frames,worst_frame_ms,avg_frame_ms,"
                          "vu1_ms_max_frame,float_traps,traps_peak_30_frames,traps_most_at,vu1_interpreted_programs,"
-                         "units_side0_after,units_side1_after,lp0_after,lp1_after,effects_run,circle_presses,board_changes\n");
+                         "units_side0_after,units_side1_after,lp0_after,lp1_after,effects_run,circle_presses,board_changes,vs_without_effect\n");
             fflush(csv);
         }
         {   /* the map's own terrain, put back before each card (field magic changes it) */
@@ -423,7 +435,7 @@ void effectsweep_tick(void)
         }
         ntrib = 0;
         trib_near = trib_down = 0; lead_card = lead_type = -1; terrain_need = -1;
-        if (kind == K_FLIP || kind == K_FLIP_BATTLE || kind == K_ATTACK || kind == K_NATURAL || kind == K_CONTINUOUS || kind == K_DESTROY) {
+        if (kind == K_FLIP || kind == K_FLIP_BATTLE || IS_ATTACK(kind) || kind == K_NATURAL || kind == K_CONTINUOUS || kind == K_DESTROY) {
             /* what the effect looks for, on the board (Ta_Manage_ActEfc, Do_AtkEfc, the nature handlers): most classes
              * search for units passing the entry's test (its low 6 bits; the parameter's high half the value) on the
              * sides its bits 6-7 name (1 its own, 2 the other, 3 both): one such unit put out, next to the card (some
@@ -433,7 +445,7 @@ void effectsweep_tick(void)
             card_effect(ent[ci_].card, slot_of(kind), &code, &param);
             cls = (int)(code >> 8);
             test = (int)(code & 0x3F);
-            if (kind == K_ATTACK && cls == 27) { test = (int)(param >> 16); param &= 0xFFFF; }   /* Match_AtkEfcObj(param) */
+            if (IS_ATTACK(kind) && cls == 27) { test = (int)(param >> 16); param &= 0xFFFF; }   /* Match_AtkEfcObj(param) */
             if (cls == 0x35) {   /* the leader's card or type, or a count of a type on the board */
                 if (test == 0x22) lead_card = (int)(param >> 16);
                 else if (test == 0x38) lead_type = (int)(param >> 16);
@@ -458,7 +470,7 @@ void effectsweep_tick(void)
             }
             if (t >= 0) {
                 tribute[ntrib] = t; trib_near = 1; ntrib++;
-                trib_side[ntrib - 1] = kind == K_ATTACK || test == 0x1A || ((code >> 6) & 3) != 1 ? 1 : 0;
+                trib_side[ntrib - 1] = IS_ATTACK(kind) || test == 0x1A || ((code >> 6) & 3) != 1 ? 1 : 0;
             }
         }
         if (kind == K_DESTROY) {   /* an opponent it loses to: the first monster with 4,000 attack or more, on side 1 */
@@ -575,11 +587,14 @@ void effectsweep_tick(void)
             }
             test_unit[0x42] = (uint8_t)tx; test_unit[0x43] = (uint8_t)tz;
             SzDuel_SetPlayerCur(0, tx, tz);
-            if (kind == K_ATTACK || kind == K_NATURAL || kind == K_DESTROY || kind == K_CONTINUOUS || kind == K_PROBE) {   /* face up (slot 2: in defence too) */
+            if (IS_ATTACK(kind) || kind == K_NATURAL || kind == K_DESTROY || kind == K_CONTINUOUS || kind == K_PROBE) {   /* face up (slot 2: in defence too) */
                 TaUtil_DoOpen(0, test_unit[0x45], 1);
                 test_unit[0x54] = 0;
                 test_unit[0x56] = (uint8_t)((test_unit[0x56] & ~0x30) | 0x10);
                 if (kind == K_NATURAL || kind == K_CONTINUOUS || kind == K_PROBE) { test_unit[0x57] |= 0x28; test_unit[0x55] = 255; }
+            }
+            if (kind == K_ATTACK_BASE) {   /* its battle effect blanked in the unit's own copy (Ta_GetUnitEffect: -1, -1 = none) */
+                *(uint32_t *)(test_unit + 0x08) = 0xFFFFFFFFu; *(uint32_t *)(test_unit + 0x0C) = 0xFFFFFFFFu;
             }
             probe_unit = NULL;
             if (kind == K_PROBE && (probe == 'M' || probe == 'E' || probe == 'T')) {   /* the probe's card */
@@ -605,6 +620,14 @@ void effectsweep_tick(void)
                 lead_card0 = *(uint16_t *)(l + 0x3C); lead_kind0 = l[0x3E]; lead_saved = 1;
                 if (lead_card >= 0 && lead_card < NCARDS) { *(uint16_t *)(l + 0x3C) = (uint16_t)lead_card; l[0x3E] = ((const uint8_t *)SzDuel_GetCardConstInfo(lead_card))[0]; }
                 if (lead_type >= 0) l[0x3E] = (uint8_t)((l[0x3E] & 0xE0) | (lead_type & 0x1F));
+            }
+        }
+        if (IS_ATTACK(kind)) {   /* class 1 battle effects strip the opponent's bonuses: give it some to strip (+500) */
+            uint32_t code = 0, param = 0;
+            card_effect(ent[ci_].card, 0, &code, &param);
+            if ((code >> 8) == 1) {
+                uint8_t *o = ntrib && trib_side[0] == 1 && !trib_down && made[NBOARD] ? made[NBOARD] : made[B_DEFENDER];
+                if (o) { *(int16_t *)(o + 0x38) += 500; *(int16_t *)(o + 0x3A) += 500; }
             }
         }
         if (kind != K_CONTINUOUS) snap(&before);
@@ -656,7 +679,7 @@ void effectsweep_tick(void)
                        SzDuel_GetTurnOwner(), sl, SzDuel_GetUnitStatus(0, sl, 1), SzDuel_GetUnitStatus(0, sl, 4),
                        SzDuel_GetUnitStatus(0, sl, 5), Ta_GetUnitEffect(0, sl, 2), test_unit[0x57]);
             }
-        } else if (kind == K_POWERUP || kind == K_TRAP || kind == K_FLIP_BATTLE || kind == K_ATTACK || kind == K_DESTROY) {
+        } else if (kind == K_POWERUP || kind == K_TRAP || kind == K_FLIP_BATTLE || IS_ATTACK(kind) || kind == K_DESTROY) {
             /* a unit arriving where another stands, as the duel's move ends (state 0x3D: Ta_FinishMove with the
              * destination from the move's path, duel+0xCCB/0xCFC [step]): the power-up onto side 0's monster (equip),
              * or side 0's monster onto side 1's (an attack, from state 0x3C: first the check for an enemy trap within a
@@ -664,7 +687,7 @@ void effectsweep_tick(void)
             uint8_t *mover = kind == K_TRAP ? made[B_ATTACKER] : test_unit;   /* a battle flip: the face-down card attacks */
             uint8_t *target = kind == K_POWERUP ? made[B_EQUIP_TARGET] : made[B_DEFENDER];
             if (kind == K_DESTROY && ntrib && made[NBOARD + ntrib - 1]) target = made[NBOARD + ntrib - 1];   /* the 4,000-attack one */
-            else if ((kind == K_ATTACK || kind == K_FLIP_BATTLE) && ntrib && trib_side[0] == 1 && !trib_down && made[NBOARD])
+            else if ((IS_ATTACK(kind) || kind == K_FLIP_BATTLE) && ntrib && trib_side[0] == 1 && !trib_down && made[NBOARD])
                 target = made[NBOARD];
             if (!mover || !target) { measure_reset(); write_line("no-board"); st = S_NEXT; return; }
             D8(0xD55) = 0; D8(0xD56) = mover[0x45];
