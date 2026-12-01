@@ -101,10 +101,14 @@ needs something the board lacks finishes with "none" in `effects_run`. Add `--fa
 The first full run found Raigeki's strike never ending in the port (a variable the original read uninitialised;
 rules.json).
 
-December 2026, Steam Deck, `--fast`: all 294 cards with an effect finish (123 flip-effect monsters, 64 of them doing
-nothing on this board as their condition is not met; 69 magic, 49 power-ups, 24 rituals, 29 traps). The median frame
-costs 14 ms; the worst single frames are 40-56 ms spikes that move between runs (loads, not the effects' drawing);
-the trap runs' battles average ~15.5 ms a frame with VU1 up to ~28 ms in one.
+December 2026, Steam Deck, `--fast`, every effect slot (512 runs, `captures/effectsweep/effectsweep-final-*.csv` locally):
+all finish, none hangs. Seen doing something on the board: 122 of 123 flip effects, all magic (69), power-ups (49),
+rituals (24), traps (29) and standby nature effects (13), 38 of 39 destruction effects, 15 of 36 continuous effects.
+Battle effects (45) act inside the battle's sums and need comparing with a plain battle; continuous effects that are
+looked up at another event are staged at it ("continuous-probe": Temple of Skulls stops Dark Hole, Ancient Tree of
+Enlightenment stops Mirror Force); end-phase rules and passive ones are listed, not run. Median frame 15 ms; the worst
+single frames, 57-72 ms, come and go between runs. Cards are judged by their effect entries in the game's tables, not
+their English text (Barrel Dragon's text does not match what it does).
 
 ## Logs and reports
 
