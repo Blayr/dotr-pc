@@ -101,6 +101,11 @@ needs something the board lacks finishes with "none" in `effects_run`. Add `--fa
 The first full run found Raigeki's strike never ending in the port (a variable the original read uninitialised;
 rules.json).
 
+December 2026, Steam Deck, `--fast`: all 294 cards with an effect finish (123 flip-effect monsters, 64 of them doing
+nothing on this board as their condition is not met; 69 magic, 49 power-ups, 24 rituals, 29 traps). The median frame
+costs 14 ms; the worst single frames are 40-56 ms spikes that move between runs (loads, not the effects' drawing);
+the trap runs' battles average ~15.5 ms a frame with VU1 up to ~28 ms in one.
+
 ## Logs and reports
 
 - `DotR-PC.log` next to the exe (the current session) and `Logs\DotR-PC-<time>.log` (the last 20 sessions).
