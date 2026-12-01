@@ -94,10 +94,13 @@ u32 gif_write(int path, const qword *q, u32 nq)
 
 /* walk = 1: the game thread's walk with GS processing on the worker: the same tags, loops and packet ends, and of
  * the register writes only SIGNAL/FINISH/LABEL (A+D in PACKED mode is the only way to reach them), done here */
+int gif_cur_path;   /* the path whose data the GS is processing (DOTR_GS_CENSUS: VU1's PATH1 or the EE's PATH2/3) */
+
 static u32 gif_write_inner(gif_path *paths, int path, const qword *q, u32 nq, int walk)
 {
     gif_path *p = &paths[path];
     u32 i = 0;
+    if (!walk) gif_cur_path = path;
     while (i < nq) {
         if (!p->in_tag) {
             const qword *t = &q[i++];

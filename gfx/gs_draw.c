@@ -1369,7 +1369,7 @@ static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
  * (primitive kind, PRIM bits, ALPHA, TEST, texture formats and filters, CLAMP, frame/z formats and masks, dither,
  * clamping, FBA, PABE, SCANMSK, scissor, which renderer drew it) with its count. A survey tool, off by default. */
 #define CENSUS_N 2048
-static struct { char key[400]; unsigned n; } census[CENSUS_N];
+static struct { char key[512]; unsigned n; } census[CENSUS_N];
 static int census_used, census_on = -1;
 
 static void census_add(u32 type, int path)
@@ -1377,14 +1377,21 @@ static void census_add(u32 type, int path)
     u64 pr = (gs.prmodecont & 1) ? gs.prim : gs.prmode;
     const gs_ctx *c = &gs.ctx[(pr >> 9) & 1];
     int tme = (int)((pr >> 4) & 1), i, full;
-    char k[400];
+    char k[512];
+    extern int gif_cur_path;
+    const char *texfb = "no";   /* the texture is a frame buffer (this context's own: feedback; the other's) */
+    if (tme) {
+        u32 tbp = BITS(c->tex0, 0, 14);
+        if (tbp == BITS(gs.ctx[0].frame, 0, 9) * 32 || tbp == BITS(gs.ctx[1].frame, 0, 9) * 32)
+            texfb = tbp == BITS(c->frame, 0, 9) * 32 ? "self" : "other";
+    }
     full = BITS(c->scissor, 0, 11) == 0 && BITS(c->scissor, 32, 11) == 0 &&
            BITS(c->scissor, 16, 11) >= (BITS(c->frame, 16, 6) * 64 - 1 < 639 ? BITS(c->frame, 16, 6) * 64 - 1 : 639);
     snprintf(k, sizeof k,
              "prim %u iip %u tme %d fge %u abe %u aa1 %u fst %u | alpha %u%u%u%u fix %u | test ate %u atst %u afail %u "
              "date %u/%u zte %u ztst %u | tex psm %02x cpsm %02x csm %u tfx %u tcc %u mxl %u mmag %u mmin %u lcm %u | "
              "clamp %u/%u | frame psm %02x fbmsk %d | zbuf psm %02x zmsk %u | dthe %u colclamp %u fba %u pabe %u "
-             "scanmsk %u | scissor %s | %s",
+             "scanmsk %u | scissor %s | %s | src %s | texfb %s",
              type, (u32)(pr >> 3) & 1, tme, (u32)(pr >> 5) & 1, (u32)(pr >> 6) & 1, (u32)(pr >> 7) & 1, (u32)(pr >> 8) & 1,
              BITS(c->alpha, 0, 2), BITS(c->alpha, 2, 2), BITS(c->alpha, 4, 2), BITS(c->alpha, 6, 2),
              BITS(c->alpha, 4, 2) == 2 ? BITS(c->alpha, 32, 8) : 0,
@@ -1396,7 +1403,22 @@ static void census_add(u32 type, int path)
              tme ? BITS(c->clamp, 0, 2) : 0, tme ? BITS(c->clamp, 2, 2) : 0,
              BITS(c->frame, 24, 6), (c->frame >> 32) != 0, BITS(c->zbuf, 24, 4) | 0x30, BITS(c->zbuf, 32, 1),
              (u32)(gs.dthe & 1), (u32)(gs.colclamp & 1), (u32)(c->fba & 1), (u32)(gs.pabe & 1), (u32)(gs.scanmsk & 3),
-             full ? "full" : "part", path == 2 ? "gpu" : path == 1 ? "exact-queued" : "exact-now");
+             full ? "full" : "part", path == 2 ? "gpu" : path == 1 ? "exact-queued" : "exact-now",
+             gif_cur_path == 0 ? "vu1" : "ee", texfb);
+    for (i = 0; i < census_used; i++) if (!strcmp(census[i].key, k)) { census[i].n++; return; }
+    if (census_used < CENSUS_N) { memcpy(census[census_used].key, k, sizeof k); census[census_used++].n = 1; }
+}
+
+/* texture and image uploads (TRXDIR), counted with the census: direction, destination format and size */
+void gs_census_trx(u32 dir)
+{
+    char k[512];
+    extern int gif_cur_path;
+    int i;
+    if (census_on < 0) census_on = getenv("DOTR_GS_CENSUS") ? atoi(getenv("DOTR_GS_CENSUS")) : 0;
+    if (census_on <= 0) return;
+    snprintf(k, sizeof k, "trx dir %u spsm %02x dpsm %02x %ux%u | src %s", dir & 3, BITS(gs.bitbltbuf, 24, 6),
+             BITS(gs.bitbltbuf, 56, 6), BITS(gs.trxreg, 0, 12), BITS(gs.trxreg, 32, 12), gif_cur_path == 0 ? "vu1" : "ee");
     for (i = 0; i < census_used; i++) if (!strcmp(census[i].key, k)) { census[i].n++; return; }
     if (census_used < CENSUS_N) { memcpy(census[census_used].key, k, sizeof k); census[census_used++].n = 1; }
 }

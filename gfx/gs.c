@@ -468,6 +468,7 @@ void gs_write_reg(u32 reg, u64 v)
         if (gs_trace())
             hw_log(2, "trx dir %u bitbltbuf %016llx trxpos %016llx trxreg %016llx", (u32)(v & 3),
                    (unsigned long long)gs.bitbltbuf, (unsigned long long)gs.trxpos, (unsigned long long)gs.trxreg);
+        { void gs_census_trx(u32 dir); gs_census_trx((u32)v); }
         gs.trxdir = v;
         gs.trx_x = gs.trx_y = 0;
         gs.trx_partial[0] = 0; gs.trx_partial_bytes = 0;

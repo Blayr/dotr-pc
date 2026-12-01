@@ -851,6 +851,7 @@ static unsigned int run_begin(runst *st)
     memset(st, 0, sizeof *st);
     st->pc = vu1.tpc & 0x7FF;
     st->cycle = st->start = (cyc_t)vu1.cycles;
+    { extern u32 vu1_stat_entry; vu1_stat_entry = st->pc; }
     vu1.vf[0].u[0] = vu1.vf[0].u[1] = vu1.vf[0].u[2] = 0; vu1.vf[0].f[3] = 1.0f;
     vu1.vi[0] = 0;
     {   /* ready times already past are "now": keeps every stored time close to the cycle counter */
@@ -863,6 +864,8 @@ static unsigned int run_begin(runst *st)
 
 /* DOTR_VU1_STATS=<fields>: every that many fields, the VU1 programs run, instruction pairs executed and cycles */
 static u64 st_runs, st_pairs, st_cycles;
+u32 vu1_stat_entry;                              /* the running program's entry (pair address) */
+static u32 ent_runs[0x800]; static u64 ent_pairs[0x800];   /* per entry point, for the stats lines */
 u64 vu1_total_pairs, vu1_total_runs;   /* never reset: gfxreplay's per-frame counts */
 void vu1_stats_field(void)
 {
@@ -872,12 +875,25 @@ void vu1_stats_field(void)
     if (every <= 0 || ++n % (u32)every) return;
     hw_log(2, "vu1 stats: %u fields: %llu programs, %llu pairs, %llu cycles (%.0f pairs, %.0f cycles per field)", (u32)every,
            st_runs, st_pairs, st_cycles, (double)st_pairs / every, (double)st_cycles / every);
+    {   /* the entry points by pairs run, most first */
+        int k, top;
+        for (top = 0; top < 8; top++) {
+            int best = -1;
+            for (k = 0; k < 0x800; k++) if (ent_runs[k] && (best < 0 || ent_pairs[k] > ent_pairs[best])) best = k;
+            if (best < 0) break;
+            hw_log(2, "vu1 stats:   entry %04x: %u runs, %.0f pairs per run, %.0f%% of pairs", best * 8, ent_runs[best],
+                   (double)ent_pairs[best] / ent_runs[best], st_pairs ? 100.0 * ent_pairs[best] / st_pairs : 0.0);
+            ent_runs[best] = 0;
+        }
+        memset(ent_runs, 0, sizeof ent_runs); memset(ent_pairs, 0, sizeof ent_pairs);
+    }
     st_runs = st_pairs = st_cycles = 0;
 }
 
 static void run_end(const runst *st, unsigned int csr)
 {
     st_runs++; st_pairs += (u32)st->guard; st_cycles += (u32)(st->cycle - st->start);
+    ent_runs[vu1_stat_entry & 0x7FF]++; ent_pairs[vu1_stat_entry & 0x7FF] += (u32)st->guard;
     vu1_total_runs++; vu1_total_pairs += (u32)st->guard;
     flags_update_all();   /* let pending results land */
     vu1.cycles += (u32)(st->cycle - st->start);

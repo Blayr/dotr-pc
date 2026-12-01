@@ -1,0 +1,69 @@
+# Native graphics (branch native-gfx)
+
+Goal: draw the game with ordinary GPU calls instead of emulating the PS2's graphics hardware (VU1 microcode, GIF
+packets, the GS rasterizer), for speed on weak PCs and so other platforms can be added later. Order agreed: the flat
+2D first (what every player sees), then the 3D models behind the menus and on the board, the battles last (they are
+optional: Monster Battle "abbreviate").
+
+## What the game draws (survey, 1 December 2026)
+
+Measured with `DOTR_GS_CENSUS=60` (one line per distinct GS drawing mode, now also the source path, texture uploads
+and frame-buffer-as-texture) and `DOTR_VU1_STATS=600` (now per microprogram entry), summarised by
+`gfx/tools/census_sum.py <log> name:from-to ...`. Runs: `map_pad.txt` (boot, title, menu, new game: story intro,
+Simon's dialogue, name entry) and `scenarios/full_board.txt` (duel board, ten monsters with models).
+
+| screen | primitives / frame | from VU1 | VU1 pairs / frame | the 2D (EE) part |
+|---|---|---|---|---|
+| logos | 1 | 0% | 0 | a sprite |
+| title (before the menu) | small | 0% | 0 | ~100 textured strips (the logo art), sprites |
+| main menu | 7,500 | 89% | 380,000 | ~800 strips (title art), ~50 sprites/strips |
+| story intro (clouds, portraits) | 6,000 | 95% | 580,000 | ~300 |
+| dialogue, name entry | 3,400 | 96% | 300,000 | ~130 (window, text, portrait) |
+| duel board, full | 21,500 | 99% | 1,040,000 | ~250 (UI, cursor lines) |
+
+Findings:
+
+- **The "2D" screens are not 2D underneath.** From the main menu on, every screen has a 3D scene behind it (the
+  cloud backdrop of the story, the stone circle behind the dialogue and the name entry), drawn by VU1 as fogged,
+  bilinear, z-buffered textured strips: thousands per frame. The flat part (text, windows, portraits, buttons) is
+  ~100-300 primitives per frame.
+- **One VU1 program.** Every VU1 run starts at micro address 0: the game has a single renderer microprogram with a
+  dispatcher, fed by RhModel/SzModel (render/rhmodel.c, battle/szmodel.c). Replacing it once covers menus, campaign,
+  board and battles.
+- **The 2D never touches VU1.** It is the EE primitive library (render/exprim.c: ExSortPrim and friends, the text in
+  system/sztext.c and game/szmsg.c, windows in campaign/taku_ui.c and duel/szduel_window.c): ordered tables of GS
+  primitives sent on PATH2/3. Modes seen: sprites and strips, textures 4- and 8-bit palettized (CT16/CT32 palettes)
+  and CT16, alpha blend (Cs-Cd)*As+Cd, alpha test, z test off/always, gouraud and flat fills, antialiased lines (board).
+- **No frame-buffer feedback** on these screens (no draw samples a frame buffer). The blur / soft-focus / frame-to-
+  texture effects of exprim exist but did not show up here.
+- **Textures are uploaded again and again**: 30-140 uploads of 64x32 CT32 and 5-35 of 16x16 CT16 (palettes) per frame.
+  A native renderer must cache textures by content, not decode per upload or per draw.
+
+## Design
+
+Layers, from the game down; only the last one knows a graphics API:
+
+1. **Game hooks** (gen/rules.json `mod_hooks`-style patches, or runtime replacements of the library functions) at the
+   level where the game still knows what it draws: `ExSortPrim*` and the text/window calls for 2D, the model draw
+   entry (RhModel/SzModel) for 3D. A hook records into the draw list instead of building GS packets; with the native
+   path off the game is untouched (the exact renderer stays the reference and the fallback).
+2. **Draw list** (`render/`, plain C, no platform types): a frame's ordered commands: set render state (blend, alpha
+   test, depth test/write, fog, scissor, filter), bind texture (a handle from the texture cache), draw quads/triangles
+   (screen-space 2D, or model vertices + matrices for 3D), render-to-texture passes for the screen effects. The
+   states mirror what the census found, nothing more.
+3. **Texture cache** (plain C): the game's images and palettes, decoded once from the PS2 formats (T4/T8 + CLUT,
+   CT16/CT32) to RGBA, keyed by content hash, so per-frame re-uploads cost a hash, not a decode.
+4. **Backend** (one file per API): executes a draw list. First `render/backend_d3d11.c` (the window and device we have).
+   Later backends (OpenGL/GLES, Vulkan, Metal) implement the same small interface; nothing above changes.
+
+Checking: every step compares pictures against the exact renderer (the survey scripts and scenarios with `--shots`,
+pixel difference per screen), as the fusion tint was checked.
+
+## Steps
+
+1. Draw list + texture cache + D3D11 backend, empty hooks; switch `DOTR_NATIVE=1` (off by default).
+2. 2D: exprim sprites/strips/fills, text, windows: title art, menu, dialogue, name entry, board UI. Compare per screen.
+3. Models: the RhModel/SzModel draw: vertices to GPU buffers once, transform and fog in a vertex shader: the menu and
+   dialogue backdrops first, then the board, then the battles.
+4. Screen effects (blur, soft focus, frame to texture) as render-to-texture passes, when a screen uses them.
+5. Retire the VU1 and GS emulation for what the native path covers.
