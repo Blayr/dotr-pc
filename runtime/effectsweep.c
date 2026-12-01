@@ -102,6 +102,27 @@ static int card_kind(int card)
     return K_NONE;
 }
 
+/* a monster card that meets a ritual's tribute key (Ta_GetCeremSacrifice; how SearchUnitByRange reads it: the low 16
+ * bits the test, the high 16 its value): 0-19 its type, 20-25 its attribute, 0x1C that card, 0x1D any monster,
+ * 0x24/0x25 defence at least/most, 0x39/0x3A attack at least/most, 0x37 a type-0 monster with defence at most */
+static int tribute_for(int key)
+{
+    int test = key & 0xFFFF, val = (key >> 16) & 0xFFFF, c;
+    if (test == 0x1C) return val < NCARDS ? val : -1;
+    for (c = 1; c < 0x2AB; c++) {
+        const uint8_t *ci = (const uint8_t *)SzDuel_GetCardConstInfo(c);
+        int type, attr, ap, dp;
+        if (!ci || (ci[0] >> 5) != 0 || c == 0x29F) continue;
+        type = ci[0] & 0x1F; attr = ci[2] & 0xF;
+        ap = *(const uint16_t *)(ci + 8) & 0x1FFF; dp = *(const uint16_t *)(ci + 10) & 0x1FFF;
+        if ((test < 20 && type == test) || (test >= 20 && test < 26 && attr == test - 20) || test == 0x1D ||
+            (test == 0x24 && dp >= val) || (test == 0x25 && dp <= val) || (test == 0x39 && ap >= val) ||
+            (test == 0x3A && ap <= val) || (test == 0x37 && type == 0 && dp <= val))
+            return c;
+    }
+    return -1;
+}
+
 /* the board each effect runs on: side 1's monsters (targets), side 0's (for power-ups, support magic) */
 static const struct { int side, card, x, z; } board[] = {
     { 1, 35, 2, 2 }, { 1, 293, 3, 2 }, { 1, 157, 4, 2 },   /* side 1: Mystical Elf, Feral Imp, Karbonala Warrior */
@@ -124,7 +145,7 @@ enum { S_OFF, S_WAIT, S_NEXT, S_CLEAR, S_PLACE, S_TEST, S_SETTLE, S_RUN, S_DONE 
 
 static int st = S_WAIT, cards[NCARDS], ncards, ci_, kind, place_i, wait, done_frames, tribute[3], ntrib;
 static uint8_t *test_unit, *made[16];
-static int effects_seen[8], neffects;   /* the effect messages that ran (duel+0x6E8's number) */
+static int effects_seen[8], neffects, presses;   /* the effect messages that ran (duel+0x6E8's number) */
 static FILE *csv;
 static double t_last, worst, sum, vu1_0, vg0, vu1_max;
 static unsigned frames, traps0, traps_peak, traps_window, win_frames, interp0, site_n, swept, flagged, not_run;
@@ -171,10 +192,10 @@ static void write_line(const char *how)
     int k, el = 0;
     for (k = 0; k < neffects; k++) el += snprintf(eff + el, sizeof eff - el, "%s%x", k ? " " : "", effects_seen[k]);
     if (csv) {
-        fprintf(csv, "%d,\"%s\",%s,%08x,%08x,%s,%s,%u,%.2f,%.2f,%.2f,%u,%u,\"%s\",%u,%d,%d,%u,%u,%s\n", card, name, kname[kind],
+        fprintf(csv, "%d,\"%s\",%s,%08x,%08x,%s,%s,%u,%.2f,%.2f,%.2f,%u,%u,\"%s\",%u,%d,%d,%u,%u,%s,%d\n", card, name, kname[kind],
                 code, param, rc_current_module() ? rc_current_module() : "-", how, frames, worst, avg, vu1_max, traps,
                 traps_peak, where, vu1_interp_runs - interp0, units_on_board(0), units_on_board(1), LP(0), LP(1),
-                el ? eff : "none");
+                el ? eff : "none", presses);
         fflush(csv);
     }
     if (!strcmp(how, "not-run")) { not_run++; return; }
@@ -250,7 +271,7 @@ void effectsweep_tick(void)
         if (csv) {
             fprintf(csv, "card,name,kind,effect_code,effect_param,module,result,frames,worst_frame_ms,avg_frame_ms,"
                          "vu1_ms_max_frame,float_traps,traps_peak_30_frames,traps_most_at,vu1_interpreted_programs,"
-                         "units_side0_after,units_side1_after,lp0_after,lp1_after,effects_run\n");
+                         "units_side0_after,units_side1_after,lp0_after,lp1_after,effects_run,circle_presses\n");
             fflush(csv);
         }
         ci_ = -1;
@@ -271,7 +292,10 @@ void effectsweep_tick(void)
             uint32_t code = 0, param = 0;
             card_effect(cards[ci_], 0, &code, &param);   /* the effect's parameter: the monster it summons */
             Ta_GetCeremSacrifice(b, (int)param);
-            for (k = 0; k < 3; k++) if (b[k] >= 0 && b[k] < NCARDS) tribute[ntrib++] = b[k];
+            for (k = 0; k < 3; k++) {
+                int t = b[k] != -1 ? tribute_for(b[k]) : -1;
+                if (t >= 0) tribute[ntrib++] = t;
+            }
         }
         st = S_CLEAR;
         wait = 0;
@@ -281,11 +305,20 @@ void effectsweep_tick(void)
             if (++wait > 1800) { hw_log(1, "effectsweep: the board never came back to calm; stopping"); st = S_DONE; }
             return;
         }
-        {   /* every unit but the leaders off the board */
-            int x, z, id;
-            for (x = 0; x < 7; x++)
-                for (z = 0; z < 7; z++)
-                    if ((id = SzDuel_GetMapUnitID(x, z)) >= 0 && (id & 0xFF) != 0) SzDuel_DelUnit(id >> 8, id & 0xFF);
+        {   /* every unit but the leaders gone: by slot (1-5 monsters, 6-10 magic and traps), not by board cell, as some
+             * effects take units off the board that still hold their slot (Shift, Dimensionhole) */
+            int sd, sl, x, z;
+            for (sd = 0; sd < 2; sd++)
+                for (sl = 1; sl <= 10; sl++) {   /* a slot is in use while its unit number is below 11 */
+                    const uint8_t *u = (const uint8_t *)(uintptr_t)SzDuel_GetUnit(sd, sl);
+                    if (u && u[0x45] < 11) SzDuel_DelUnit(sd, sl);
+                }
+            for (x = 0; x < 7; x++)   /* squares still naming a unit that is gone or elsewhere (MapInfo +0: the unit) */
+                for (z = 0; z < 7; z++) {
+                    uint8_t **m = (uint8_t **)(uintptr_t)(0x00318E60u + (uint32_t)(z * 7 + x) * 0x1C);   /* boardSquares[row][col] */
+                    const uint8_t *u = m ? *m : NULL;
+                    if (u && (u[0x45] == 0 ? 0 : (u[0x45] >= 11 || u[0x40] != x || u[0x41] != z))) *m = NULL;
+                }
         }
         LP(0) = LP(1) = 8000;
         place_i = 0;
@@ -316,9 +349,26 @@ void effectsweep_tick(void)
     case S_TEST:
         if (++wait < PLACE_EVERY) return;
         {
-            int ts = kind == K_TRAP, tx = ts ? TRAP_X : TEST_X, tz = ts ? TRAP_Z : TEST_Z;
+            int ts = kind == K_TRAP, tx = ts ? TRAP_X : TEST_X, tz = ts ? TRAP_Z : TEST_Z, k;
+            /* its square, or the nearest free one (an effect may have moved a leader there: Dimensionhole) */
+            static const int8_t nearby[][2] = { {0,0}, {-1,0}, {1,0}, {0,1}, {0,-1}, {-2,0}, {2,0}, {-1,1}, {1,1}, {-1,-1}, {1,-1} };
+            for (k = 0; k < (int)(sizeof nearby / sizeof nearby[0]); k++) {
+                int nx = tx + nearby[k][0], nz = tz + nearby[k][1];
+                if (nx >= 0 && nx < 7 && nz >= 0 && nz < 7 && SzDuel_GetMapUnitID(nx, nz) < 0) { tx = nx; tz = nz; break; }
+            }
             test_unit = (uint8_t *)SzDuel_AddUnit(ts, tx, tz, cards[ci_], 0);
-            if (!test_unit) { measure_reset(); write_line("not-placed"); st = S_NEXT; return; }
+            if (!test_unit) {   /* what holds side 0's slots then */
+                int sl;
+                char sb[300];
+                int sn = 0;
+                for (sl = 1; sl <= 10; sl++) {
+                    const uint8_t *u = (const uint8_t *)(uintptr_t)SzDuel_GetUnit(ts, sl);
+                    if (u) sn += snprintf(sb + sn, sizeof sb - sn, " %d:id%u/card%u/@%u,%u", sl, u[0x45], *(const uint16_t *)(u + 0x3C), u[0x40], u[0x41]);
+                }
+                hw_log(1, "effectsweep: card %d not placed at %d,%d (square %d); side %d slots%s", cards[ci_], tx, tz,
+                       SzDuel_GetMapUnitID(tx, tz), ts, sb);
+                measure_reset(); write_line("not-placed"); st = S_NEXT; return;
+            }
             test_unit[0x42] = (uint8_t)tx; test_unit[0x43] = (uint8_t)tz;
             SzDuel_SetPlayerCur(0, tx, tz);
         }
@@ -334,6 +384,7 @@ void effectsweep_tick(void)
          * duel to state 0x38 (SzDuel_Act: Ta_Open, then the end of the move) */
         D32(0x6E8) = 999;   /* no effect message yet (what runs replaces it) */
         neffects = 0;
+        presses = 0;
         D8(0xD66) &= (uint8_t)~0x14;   /* F66 b2, b4 */
         if (kind == K_POWERUP || kind == K_TRAP) {
             /* a unit arriving where another stands, as the duel's move ends (state 0x3D: Ta_FinishMove with the
@@ -434,6 +485,16 @@ void effectsweep_tick(void)
                            c6 ? c6[0x44] : -1, c6 ? c6[0x45] : -1, c6 ? *(const int32_t *)(c6 + 0x30) : 0);
                 }
             }
+        }
+        if (frames > 300 && frames % 40 == 0 && !calm()) {
+            /* still going: an effect that asks the player (a card to pick: Monster Reborn, Change of Heart) gets
+             * Circle, the controller again after (pad 0's script, runtime/pad.c) */
+            int rt_pad_script_add(unsigned frame, const char *buttons);
+            void rt_pad_script_release(void);
+            rt_pad_script_add(rt_vblanks() + 1, "circle");
+            rt_pad_script_add(rt_vblanks() + 7, "-");
+            rt_pad_script_release();
+            presses++;
         }
         if (frames > 10 && calm()) {
             if (++done_frames >= 4) { write_line("ok"); st = S_NEXT; }
