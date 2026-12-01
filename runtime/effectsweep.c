@@ -106,7 +106,13 @@ static int card_kind(int card)
 static const struct { int side, card, x, z; } board[] = {
     { 1, 35, 2, 2 }, { 1, 293, 3, 2 }, { 1, 157, 4, 2 },   /* side 1: Mystical Elf, Feral Imp, Karbonala Warrior */
     { 0, 21, 2, 4 }, { 0, 36, 4, 4 },                       /* side 0: Baby Dragon, Time Wizard */
+    { 1, 690, 1, 1 },                                       /* side 1: a face-down card (for the magic that clears them) */
 };
+#define B_EQUIP_TARGET 3    /* board[] entries: the monster a power-up goes on (side 0's Baby Dragon) */
+#define B_ATTACKER     3    /* the one that attacks for a trap (Baby Dragon) */
+#define B_DEFENDER     1    /* the one it attacks (side 1's Feral Imp at 3,2) */
+#define TRAP_X 3            /* side 1's trap: next to the defender (trap A: an enemy within one cell) */
+#define TRAP_Z 1
 #define NBOARD (int)(sizeof board / sizeof board[0])
 #define TEST_X 3
 #define TEST_Z 5
@@ -117,7 +123,8 @@ enum { S_OFF, S_WAIT, S_NEXT, S_CLEAR, S_PLACE, S_TEST, S_SETTLE, S_RUN, S_DONE 
 #define RUN_MAX     1800   /* frames an effect may take */
 
 static int st = S_WAIT, cards[NCARDS], ncards, ci_, kind, place_i, wait, done_frames, tribute[3], ntrib;
-static uint8_t *test_unit;
+static uint8_t *test_unit, *made[16];
+static int effects_seen[8], neffects;   /* the effect messages that ran (duel+0x6E8's number) */
 static FILE *csv;
 static double t_last, worst, sum, vu1_0, vg0, vu1_max;
 static unsigned frames, traps0, traps_peak, traps_window, win_frames, interp0, site_n, swept, flagged, not_run;
@@ -160,10 +167,14 @@ static void write_line(const char *how)
     rt_card_name(card, name, sizeof name);
     card_effect(card, kind == K_FLIP ? 3 : 0, &code, &param);
     if (site) crash_where(site, where, sizeof where);
+    char eff[64] = "";
+    int k, el = 0;
+    for (k = 0; k < neffects; k++) el += snprintf(eff + el, sizeof eff - el, "%s%x", k ? " " : "", effects_seen[k]);
     if (csv) {
-        fprintf(csv, "%d,\"%s\",%s,%08x,%08x,%s,%s,%u,%.2f,%.2f,%.2f,%u,%u,\"%s\",%u,%d,%d,%u,%u\n", card, name, kname[kind],
+        fprintf(csv, "%d,\"%s\",%s,%08x,%08x,%s,%s,%u,%.2f,%.2f,%.2f,%u,%u,\"%s\",%u,%d,%d,%u,%u,%s\n", card, name, kname[kind],
                 code, param, rc_current_module() ? rc_current_module() : "-", how, frames, worst, avg, vu1_max, traps,
-                traps_peak, where, vu1_interp_runs - interp0, units_on_board(0), units_on_board(1), LP(0), LP(1));
+                traps_peak, where, vu1_interp_runs - interp0, units_on_board(0), units_on_board(1), LP(0), LP(1),
+                el ? eff : "none");
         fflush(csv);
     }
     if (!strcmp(how, "not-run")) { not_run++; return; }
@@ -176,8 +187,8 @@ static void write_line(const char *how)
                    "%.1f ms a frame, float traps %u (up to %u in 30 frames)%s%s", card, name, kname[kind], code, param, how,
                    frames, worst, avg, vu1_max, traps, traps_peak, where[0] ? ", most at " : "", where);
     }
-    hw_log(2, "effectsweep: card %d %s (%s): %s, %u frames, worst %.1f ms, average %.1f ms, units %d/%d, lp %u/%u", card,
-           name, kname[kind], how, frames, worst, avg, units_on_board(0), units_on_board(1), LP(0), LP(1));
+    hw_log(2, "effectsweep: card %d %s (%s): %s, %u frames, worst %.1f ms, average %.1f ms, units %d/%d, lp %u/%u, effects %s",
+           card, name, kname[kind], how, frames, worst, avg, units_on_board(0), units_on_board(1), LP(0), LP(1), el ? eff : "none");
 }
 
 /* an effect that never ended: its chain dropped (the busy words, the effect-running flags F65 b1/b6), the duel back to
@@ -239,7 +250,7 @@ void effectsweep_tick(void)
         if (csv) {
             fprintf(csv, "card,name,kind,effect_code,effect_param,module,result,frames,worst_frame_ms,avg_frame_ms,"
                          "vu1_ms_max_frame,float_traps,traps_peak_30_frames,traps_most_at,vu1_interpreted_programs,"
-                         "units_side0_after,units_side1_after,lp0_after,lp1_after\n");
+                         "units_side0_after,units_side1_after,lp0_after,lp1_after,effects_run\n");
             fflush(csv);
         }
         ci_ = -1;
@@ -252,7 +263,6 @@ void effectsweep_tick(void)
             if (++ci_ >= ncards) { st = S_DONE; return; }
             kind = card_kind(cards[ci_]);
             if (kind == K_NONE) continue;
-            if (kind == K_POWERUP || kind == K_TRAP) { measure_reset(); write_line("not-run"); continue; }
             break;
         }
         ntrib = 0;
@@ -277,6 +287,7 @@ void effectsweep_tick(void)
         }
         LP(0) = LP(1) = 8000;
         place_i = 0;
+        memset(made, 0, sizeof made);
         wait = 0;
         st = S_PLACE;
         return;
@@ -290,19 +301,25 @@ void effectsweep_tick(void)
         place_i++;
         wait = 0;
         r = (uint8_t *)SzDuel_AddUnit(side, x, z, card, 0);
+        if (place_i - 1 < 16) made[place_i - 1] = r;
         if (!r) return;
         r[0x42] = (uint8_t)x; r[0x43] = (uint8_t)z;
-        TaUtil_DoOpen(side, r[0x45], 1);   /* face up, as the scenario's units */
-        r[0x54] = 0;
-        r[0x56] = (uint8_t)((r[0x56] & ~0x30) | 0x10);
+        if (((const uint8_t *)SzDuel_GetCardConstInfo(card))[0] >> 5 == 0) {   /* monsters face up, as the scenario's */
+            TaUtil_DoOpen(side, r[0x45], 1);
+            r[0x54] = 0;
+            r[0x56] = (uint8_t)((r[0x56] & ~0x30) | 0x10);
+        }
         return;
     }
     case S_TEST:
         if (++wait < PLACE_EVERY) return;
-        test_unit = (uint8_t *)SzDuel_AddUnit(0, TEST_X, TEST_Z, cards[ci_], 0);
-        if (!test_unit) { measure_reset(); write_line("not-placed"); st = S_NEXT; return; }
-        test_unit[0x42] = TEST_X; test_unit[0x43] = TEST_Z;
-        SzDuel_SetPlayerCur(0, TEST_X, TEST_Z);
+        {
+            int ts = kind == K_TRAP, tx = ts ? TRAP_X : TEST_X, tz = ts ? TRAP_Z : TEST_Z;
+            test_unit = (uint8_t *)SzDuel_AddUnit(ts, tx, tz, cards[ci_], 0);
+            if (!test_unit) { measure_reset(); write_line("not-placed"); st = S_NEXT; return; }
+            test_unit[0x42] = (uint8_t)tx; test_unit[0x43] = (uint8_t)tz;
+            SzDuel_SetPlayerCur(0, tx, tz);
+        }
         wait = 0;
         done_frames = 0;
         st = S_SETTLE;
@@ -313,11 +330,39 @@ void effectsweep_tick(void)
         if (++done_frames < SETTLE) return;
         /* opened as a player confirms a card in place face up: the unit selected, its open bit (status 0x04), the
          * duel to state 0x38 (SzDuel_Act: Ta_Open, then the end of the move) */
-        D8(0xD55) = 0; D8(0xD56) = test_unit[0x45];
-        D32(0x6C8) = (uint32_t)(uintptr_t)test_unit;
+        D32(0x6E8) = 999;   /* no effect message yet (what runs replaces it) */
+        neffects = 0;
         D8(0xD66) &= (uint8_t)~0x14;   /* F66 b2, b4 */
-        test_unit[0x57] |= 0x04;
-        ACT = 0x38;
+        if (kind == K_POWERUP || kind == K_TRAP) {
+            /* a unit arriving where another stands, as the duel's move ends (state 0x3D: Ta_FinishMove with the
+             * destination from the move's path, duel+0xCCB/0xCFC [step]): the power-up onto side 0's monster (equip),
+             * or side 0's monster onto side 1's (an attack, from state 0x3C: first the check for an enemy trap within a
+             * cell, Chk_TrapA, then the battle and the traps it sets off) */
+            uint8_t *mover = kind == K_POWERUP ? test_unit : made[B_ATTACKER];
+            uint8_t *target = kind == K_POWERUP ? made[B_EQUIP_TARGET] : made[B_DEFENDER];
+            if (!mover || !target) { measure_reset(); write_line("no-board"); st = S_NEXT; return; }
+            D8(0xD55) = 0; D8(0xD56) = mover[0x45];
+            D32(0x6C8) = (uint32_t)(uintptr_t)mover;
+            D32(0x6CC) = (uint32_t)(uintptr_t)target;
+            D8(0xD5B) = 0; D8(0xD59) = 1;
+            D8(0xCCB) = target[0x40]; D8(0xCFC) = target[0x41];
+            if (kind == K_POWERUP) ACT = 0x3D;
+            else {   /* what the attack's arrival asks (state 0x3C, then 0x3D), handed to the duel's busy words, which
+                      * SzDuel_Act runs from the calm board as it runs them mid-move */
+                extern int Chk_TrapA(int side, int id, int x, int z, void *info, int phase);
+                extern int Ta_FinishMove(int side, int id, int x, int z, void *info, int phase);
+                uint32_t v = (uint32_t)Chk_TrapA(0, mover[0x45], target[0x40], target[0x41], (void *)(uintptr_t)(DUEL + 0x6E8), 0);
+                if (v) D32(0xC70) = v;
+                else D32(0xC64) = (uint32_t)Ta_FinishMove(0, mover[0x45], target[0x40], target[0x41], (void *)(uintptr_t)(DUEL + 0xC40), 0);
+            }
+        } else {
+            /* opened as a player confirms a card in place face up: the unit selected, its open bit (status 0x04), the
+             * duel to state 0x38 (SzDuel_Act: Ta_Open, then the end of the move) */
+            D8(0xD55) = 0; D8(0xD56) = test_unit[0x45];
+            D32(0x6C8) = (uint32_t)(uintptr_t)test_unit;
+            test_unit[0x57] |= 0x04;
+            ACT = 0x38;
+        }
         measure_reset();
         t_last = now;
         st = S_RUN;
@@ -340,6 +385,10 @@ void effectsweep_tick(void)
         }
         s = ee_fp_top_site(&sn);
         if (s && sn > site_n) { site = s; site_n = sn; }
+        {
+            int e = (int)(D32(0x6E8) & 0x7FFF);
+            if (e != 999 && (!neffects || effects_seen[neffects - 1] != e) && neffects < 8) effects_seen[neffects++] = e;
+        }
         if (SzGame_GetMode(0) != 1) { write_line("duel-ended"); st = S_DONE; return; }
         if (frames == 600 || frames == RUN_MAX) {   /* a slow one: what it waits on */
             int k;
@@ -374,6 +423,14 @@ void effectsweep_tick(void)
                     ml += snprintf(mb + ml, sizeof mb - ml, " %03x:%d", id, mi ? mi[0] & 7 : -9);
                 }
                 hw_log(2, "effectsweep: modules ready %d, %d listed:%s", TaEffect_IsLoadModule((void *)t), cnt, mb);
+                if (ACT == 0x3C) {   /* the attack's approach: the units turning to face each other, file loads */
+                    extern int SzDuel_TrimUnitDir(int a, int b, int c, int d), SzFile_InqRequestEx(void);
+                    const uint8_t *a6 = (const uint8_t *)(uintptr_t)D32(0x6C8), *c6 = (const uint8_t *)(uintptr_t)D32(0x6CC);
+                    hw_log(2, "effectsweep: approach: turning %d, file requests %d, attacker %d.%d rot %d, defender %d.%d rot %d",
+                           a6 && c6 ? SzDuel_TrimUnitDir(a6[0x44], a6[0x45], c6[0x44], c6[0x45]) : -1, SzFile_InqRequestEx(),
+                           a6 ? a6[0x44] : -1, a6 ? a6[0x45] : -1, a6 ? *(const int32_t *)(a6 + 0x30) : 0,
+                           c6 ? c6[0x44] : -1, c6 ? c6[0x45] : -1, c6 ? *(const int32_t *)(c6 + 0x30) : 0);
+                }
             }
         }
         if (frames > 10 && calm()) {
