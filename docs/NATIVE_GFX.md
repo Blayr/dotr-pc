@@ -47,6 +47,27 @@ Findings:
 - **Textures are uploaded again and again**: 30-140 uploads of 64x32 CT32 and 5-35 of 16x16 CT16 (palettes) per frame.
   A native renderer must cache textures by content, not decode per upload or per draw.
 
+## Method 0x030, read (gfx/tools/vudis.py <iso> 0x30 0xe7)
+
+What the plain draw method computes; the native vertex shader has to do the same. VU data memory (qword addresses):
+60 `vf21` (ambient colour, xyz; w becomes the fog scale), 61 `vf22` (diffuse colour scale, w = GIF/prim word), 62
+`vf23` (colour maximum), 63-65 the light-direction matrix (3 rows), 68-71 (a second matrix, loaded with each new
+object), 82-83 constants from the init routine (fog near 1600 / far 1800, 255, the XYZ clamp 1.28 / 3000 / 1.1).
+
+Each batch (at VIF's double buffer, `xtop`): a header qword: x = vertex count (bit 15 set: more batches follow, loop),
+z < 0 = the skinned loop, w = the object's matrix block address (0x7FFF: same as the batch before). Matrix block:
+qwords 0-3 the local-to-screen matrix, 4-6 the normal matrix (multiplied by the light-direction matrix on load).
+Then the GIF tag, copied to the output, and per vertex 3 qwords in: ST (12.4 fixed, `itof12`), normal (integers),
+position (integers). Per vertex out (3 qwords, then one `xgkick` per batch):
+
+- position: p = M * (x, y, z, 1); q = 1 / p.w; XYZ = (p.xyz * q) to 12.4 fixed (`ftoi4`), clamped against the w row;
+- colour: c = max(0, Lmat * Nmat * n) * diffuse + ambient, clamped to the maximum, to integers (`ftoi0`);
+- fog: f = clamp(fogscale - k * p.w) into XYZF's F;
+- texture: STQ = (s, t, 1) * q.
+
+The skinned loop (0x09D-0x0E0) reads a weight pair per vertex and blends two matrices' results. 0x1A4 is the same
+with the clip test (`clipw`) and the triangle-culling that goes with it, to be read next.
+
 ## Design
 
 Layers, from the game down; only the last one knows a graphics API:
