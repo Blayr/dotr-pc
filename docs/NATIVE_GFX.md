@@ -10,7 +10,10 @@ optional: Monster Battle "abbreviate").
 Measured with `DOTR_GS_CENSUS=60` (one line per distinct GS drawing mode, now also the source path, texture uploads
 and frame-buffer-as-texture) and `DOTR_VU1_STATS=600` (now per microprogram entry), summarised by
 `gfx/tools/census_sum.py <log> name:from-to ...`. Runs: `map_pad.txt` (boot, title, menu, new game: story intro,
-Simon's dialogue, name entry) and `scenarios/full_board.txt` (duel board, ten monsters with models).
+Simon's dialogue, name entry), `scenarios/full_board.txt` (duel board, ten monsters with models) and
+`tests/padscripts/continue_to_duel.txt` with a copy of a save (Continue: campaign map, then into a duel). The title
+takes Start only after its fade-in, which waits for the sound (thousands of fields under `--fast`): the script
+presses Start until the menu is up.
 
 | screen | primitives / frame | from VU1 | VU1 pairs / frame | the 2D (EE) part |
 |---|---|---|---|---|
@@ -19,7 +22,9 @@ Simon's dialogue, name entry) and `scenarios/full_board.txt` (duel board, ten mo
 | main menu | 7,500 | 89% | 380,000 | ~800 strips (title art), ~50 sprites/strips |
 | story intro (clouds, portraits) | 6,000 | 95% | 580,000 | ~300 |
 | dialogue, name entry | 3,400 | 96% | 300,000 | ~130 (window, text, portrait) |
-| duel board, full | 21,500 | 99% | 1,040,000 | ~250 (UI, cursor lines) |
+| duel board, full (scenario) | 21,500 | 99% | 1,040,000 | ~250 (UI, cursor lines) |
+| campaign map (save, Continue) | 5,900 | 99% | 650,000 | ~60 |
+| duel board, real duel | 6,000 | 98% | 660,000 | ~130 |
 
 Findings:
 
@@ -33,7 +38,7 @@ Findings:
 - **Six variants, two that matter.** The dispatcher jumps to the draw method the game writes into VU memory word 0
   (`RhVu1Mac_ChangeDrawMethod`, pair indices): 0x030 and 0x1A4 (no lighting; 0x1A4 clips), 0x0E8 and 0x274 (lit:
   flag 0x40), 0x580 and 0x6D4 (the special mode, flag 2 with `D_00325E2C`). Measured (`DOTR_VU1_STATS` lists the
-  methods): the duel board and the menu, dialogue and name entry use **only 0x030 and 0x1A4** (unlit: transform,
+  methods): the duel board, the campaign map and the menu, dialogue and name entry use **only 0x030 and 0x1A4** (unlit: transform,
   texture, fog, clipping); the story intro adds 0x580/0x6D4 (~20% of its VU1 work). Lighting (0x0E8/0x274) has not
   shown up yet (battles to be measured).
 - **Textures ride inside the models**: a model's data holds ready-made texture upload packets
