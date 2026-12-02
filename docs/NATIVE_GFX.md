@@ -124,6 +124,15 @@ pixel difference per screen), as the fusion tint was checked.
   board's upload chunks do change it: the game streams different textures through the same small texture area of
   GS memory for each model, so an address-keyed cache cannot keep them). What would help: a texture cache keyed by
   content (decoded copies found again by the data's hash), as PS2 emulators do.
+- More CPU work off the board (all bit-identical): a GIF run's triangles to the fast renderer in one go
+  (gs_fast_tris: each vertex converted once, one state resolve, one dirty box: 129 -> 138 fields/s), the VU0
+  interpreter inlined into the generated VU0 functions, and 0x030 sped up (a per-run cache of each bone's prepared
+  matrices for the skinned loop, one overflow test per vertex, direct output writes: ~2.3 us per run against the
+  microprogram's ~8). Board CPU now 20.7 ms per field (from 25.8 before the C draw methods).
+- Where the board's time is now (perf, uncapped): VU1 worker: VIF unpacking ~25%, the C draw methods ~25%, the 0x1A4
+  clipper still in the microprogram ~18% (it nearly always has work: the "phantom" first test marks the first two
+  vertices of most runs, since vi02 is the last F word after a clipper run); GS worker: texture uploads ~22%, the
+  fast renderer's triangles ~13%, the GIF runs ~8%, driver/D3D calls ~24%.
 - Next: the GPU step. One command per batch into the GS stream (draw order kept) carrying the raw vertices, the
   matrices and constants; fast.c uploads them and a vertex shader does the transform, colour, fog and cull. Open
   points: the dirty rectangle without CPU positions, the PS2's whole-triangle cull and its clipper in the shader,
