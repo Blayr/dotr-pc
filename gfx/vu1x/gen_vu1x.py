@@ -26,6 +26,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import vu1_image  # noqa: E402
 
 PAIRS = 2048
+# Addresses gfx/vu1hle.h runs the translation up to and resumes from in C (the game's clipper returns to 0x576
+# after each clipped triangle): a block ends before them, so the dispatch loop sees the pc there. Neutral otherwise.
+STOPS = (0x576,)
 ACC = 32
 ALL = (1 << 33) - 2          # every VF register but VF0, and ACC
 MAX_BLOCK = 64
@@ -208,6 +211,8 @@ def generate(img):
         j, pc, end = 0, L, False
         nlin = 0                 # lin pairs so far: they leave the run's pair count (guard) to the block's exits
         while not end and j < MAX_BLOCK and pc < used:
+            if j > 0 and pc in STOPS:
+                break
             skip = 0
             for r in range(1, 33):
                 w = last_write.get(r)

@@ -599,6 +599,107 @@ static int hle_m1a4(int lit)
     return 1;
 }
 
+/* The microprogram from start until it reaches pair stop (the clipper's per-triangle part): the translation when it
+ * is in use, else the interpreter */
+static void hle_run_until(u32 start, u32 stop)
+{
+    runst st;
+    unsigned int csr;
+    vu1.tpc = start;
+    csr = run_begin(&st);
+#ifdef VU1X_GENERATED_OK
+    if (vu1x_state == 1) {   /* the translated blocks (gen_vu1x.py ends one before each of its STOPS) */
+        while (st.pc != stop)
+            if (bx_table[st.pc](&st)) break;
+        run_end(&st, csr);
+        return;
+    }
+#endif
+    while (st.pc != stop)
+        if (pair_step(&st, st.pc, *(const u32 *)(vu1.micro + st.pc * 8), *(const u32 *)(vu1.micro + st.pc * 8 + 4), 0, 0, 0))
+            break;
+    run_end(&st, csr);
+}
+
+static __forceinline u16 h_ilw(u32 q, int lane) { u16 v; memcpy(&v, vu1.mem + ((q * 16u + lane * 4u) & (VU1_MEM_BYTES - 1)), 2); return v; }
+static __forceinline void h_sq(u32 q, __m128i v) { _mm_storeu_si128((__m128i *)(vu1.mem + ((q * 16u) & (VU1_MEM_BYTES - 1))), v); }
+static __forceinline __m128i h_itof0(__m128i v) { return _mm_castps_si128(_mm_cvtepi32_ps(v)); }
+
+/* The clipper (0x35C-0x57C, docs/NATIVE_GFX.md) entered as the main loop leaves it: its prologue and the loop that
+ * rewrites every vertex of the packet from the main loop's write-backs here, the clipping of each culled triangle
+ * (0x382 until it is back at 0x576) in the interpreter, from the registers the loop would have. The same memory,
+ * packets and registers as the microprogram (DOTR_VU1HLE=verify checks it). 0: not this packet's shape (nothing
+ * done: the caller runs the microprogram). */
+static int hle_clipper(void)
+{
+    u32 v15 = vu1.vi[12], q, n = 0;
+    __m128i r07, r08, r09, r10, r11, r12, r13 = _mm_setzero_si128(), r14 = r13, r15 = r13;
+    u16 v01, v02, v10, v14;
+    /* every batch of the packet needs three vertices or more (the loop counts down from count - 2) */
+    for (q = v15;; ) {
+        u16 x = h_ilw(q, 0);
+        if ((x & 0x7FFF) < 3 || ++n > 64) return 0;
+        q = (q + 1 + 3 * (x & 0x7FFF)) & 0x3FF;
+        if (x & 0x8000) break;
+    }
+    vu1.vf[22].f[3] = (float)vu1.vf[22].s[3];          /* 35C ITOF0.w vf22 */
+    _mm_storeu_si128((__m128i *)vu1.vf[24].u, h_ldi(82));   /* 35D vf24 = mem82 */
+    vu1.vi[4] = 0x51;
+    xgkick_at(0x51 * 16u);                                /* 362, in the branch's delay slot: always */
+    vu1.vi[12] = v15 == 0x320 ? 0x16B : 0x32B;
+    for (;;) {
+        vu1.vi[9] = 0x7FFF;                               /* 366, every batch */
+        v10 = h_ilw(v15, 0);                              /* 364 */
+        v15 = (v15 + 1) & 0xFFFF;
+        v14 = (u16)((v10 & 0x7FFF) - 2);
+        v01 = h_ilw(v15, 3);
+        v02 = h_ilw(v15 + 3, 3);
+        r08 = h_itof0(h_ldi(v15 + 1));
+        r11 = h_itof0(h_ldi(v15 + 4));
+        r07 = h_ldi(v01 - 2u); r09 = h_ldi(v01 - 1u);
+        r10 = h_ldi(v02 - 2u); r12 = h_ldi(v02 - 1u);
+        v15 = (v15 + 6) & 0xFFFF;
+        h_sq(v15 - 6u, r07); h_sq(v15 - 4u, r09); h_sq(v15 - 5u, r08);
+        h_sq(v15 - 3u, r10); h_sq(v15 - 1u, r12); h_sq(v15 - 2u, r11);
+        for (;;) {
+            v01 = h_ilw(v15, 3);                          /* 378 */
+            r14 = h_ldi(v15 + 1);
+            v02 = h_ilw(v15 + 2, 3);
+            v15 = (v15 + 3) & 0xFFFF;
+            r13 = h_ldi(v01 - 2u);
+            r14 = h_itof0(r14);
+            r15 = h_ldi(v01 - 1u);
+            h_sq(v15 - 3u, r13); h_sq(v15 - 1u, r15); h_sq(v15 - 2u, r14);
+            if ((s16)v02 < 0) {   /* ADC: the triangle is clipped by the microprogram (0x382 ... 0x576) */
+                vu1.vi[1] = v01; vu1.vi[2] = v02; vu1.vi[10] = v10; vu1.vi[14] = v14; vu1.vi[15] = v15;
+                _mm_storeu_si128((__m128i *)vu1.vf[7].u, r07); _mm_storeu_si128((__m128i *)vu1.vf[8].u, r08);
+                _mm_storeu_si128((__m128i *)vu1.vf[9].u, r09); _mm_storeu_si128((__m128i *)vu1.vf[10].u, r10);
+                _mm_storeu_si128((__m128i *)vu1.vf[11].u, r11); _mm_storeu_si128((__m128i *)vu1.vf[12].u, r12);
+                _mm_storeu_si128((__m128i *)vu1.vf[13].u, r13); _mm_storeu_si128((__m128i *)vu1.vf[14].u, r14);
+                _mm_storeu_si128((__m128i *)vu1.vf[15].u, r15);
+                hle_run_until(0x382, 0x576);
+                v01 = vu1.vi[1]; v02 = vu1.vi[2]; v10 = vu1.vi[10]; v14 = vu1.vi[14]; v15 = vu1.vi[15];
+                r07 = _mm_loadu_si128((const __m128i *)vu1.vf[7].u); r08 = _mm_loadu_si128((const __m128i *)vu1.vf[8].u);
+                r09 = _mm_loadu_si128((const __m128i *)vu1.vf[9].u); r10 = _mm_loadu_si128((const __m128i *)vu1.vf[10].u);
+                r11 = _mm_loadu_si128((const __m128i *)vu1.vf[11].u); r12 = _mm_loadu_si128((const __m128i *)vu1.vf[12].u);
+                r13 = _mm_loadu_si128((const __m128i *)vu1.vf[13].u); r14 = _mm_loadu_si128((const __m128i *)vu1.vf[14].u);
+                r15 = _mm_loadu_si128((const __m128i *)vu1.vf[15].u);
+            }
+            v14 = (u16)(v14 - 1);                         /* 576 */
+            if (v14 == 0) break;
+        }
+        if ((s16)v10 < 0) break;                         /* 57A: the last batch (EOP) */
+    }
+    vu1.vi[1] = v01; vu1.vi[2] = v02; vu1.vi[10] = v10; vu1.vi[14] = v14; vu1.vi[15] = v15;
+    _mm_storeu_si128((__m128i *)vu1.vf[7].u, r07); _mm_storeu_si128((__m128i *)vu1.vf[8].u, r08);
+    _mm_storeu_si128((__m128i *)vu1.vf[9].u, r09); _mm_storeu_si128((__m128i *)vu1.vf[10].u, r10);
+    _mm_storeu_si128((__m128i *)vu1.vf[11].u, r11); _mm_storeu_si128((__m128i *)vu1.vf[12].u, r12);
+    _mm_storeu_si128((__m128i *)vu1.vf[13].u, r13); _mm_storeu_si128((__m128i *)vu1.vf[14].u, r14);
+    _mm_storeu_si128((__m128i *)vu1.vf[15].u, r15);
+    vu1.tpc = 0x57E;
+    return 1;
+}
+
 /* A run at the dispatcher with a method this file does: 1 when it was done here */
 static int hle_try(void)
 {
@@ -611,7 +712,15 @@ static int hle_try(void)
     _mm_setcsr((csr & ~0x6000u & ~0x3Fu) | 0x6000u | 0x8040u | 0x1F80u);   /* as run_begin: RZ, FTZ, DAZ, masked */
     done = m == 0x030 ? hle_m030() : hle_m1a4(m == 0x274);
     _mm_setcsr(csr);
-    if (done == 2) run_program();   /* the rest (the clipper) in the microprogram, from vu1.tpc */
+    if (done == 2) {   /* the clipper: here, its clipping in the interpreter; or all of it in the microprogram */
+        static int clip_c = -1;
+        if (clip_c < 0) clip_c = !(getenv("DOTR_VU1HLE_CLIP") && getenv("DOTR_VU1HLE_CLIP")[0] == '0');
+        int ok;
+        _mm_setcsr((csr & ~0x6000u & ~0x3Fu) | 0x6000u | 0x8040u | 0x1F80u);
+        ok = clip_c && hle_clipper();
+        _mm_setcsr(csr);
+        if (!ok) run_program();
+    }
     if (done) hle_runs++; else hle_declined++;
     return done;
 }
