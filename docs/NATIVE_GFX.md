@@ -102,7 +102,12 @@ Entered after 0x1A4 (vi11 = 0) and 0x274 (vi11 = 1) when VU word 90 is set, from
   on the lit path (vi11 = 1, 0x548), the height-fog matrix 86-89 too; fog, XYZ (FTOI4), colour; the GIF tag is
   word 81 + 8 in PRIM (a fan), its NLOOP the vertex count with EOP (ISW at 0x540 / 0x56F), XGKICKed from 0x51.
 
-Ported to C bit-exactly it would end the microprogram's use on the board and in battles (with 0x0E8 and the skinned
+Tried (December 2026): its packet rewrite loop in C with the per-triangle clipping handed to the translation from
+0x382 to 0x576 (`hle_clipper`, committed: exact, little faster: the clipping is the cost); and a timing-free "lean"
+executor for the clipping (same exact arithmetic, no stalls or flag queue; every FCAND/FCOR there is at least 4
+pairs after the last CLIP/FCSET, every Q read 7 or more after its DIV): exact, but no faster than the translation
+(its cost is the arithmetic, not the timing), so dropped. A speed-up needs the stages written by hand in vector C as
+the main loops are. Ported to C bit-exactly it would end the microprogram's use on the board and in battles (with 0x0E8 and the skinned
 loops of 0x1A4/0x274, which are rare): the open item after the GPU step's groundwork.
 
 ## Design
