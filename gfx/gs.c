@@ -166,6 +166,26 @@ static void vertex_kick(u64 xyz, int with_fog, int draw)
     }
 }
 
+/* PACKED vertices of the shape every VU1 draw method of the game sends (a GIF tag with NREG 3, REGS ST RGBAQ XYZF2:
+ * 0x412): gif.c hands whole runs of them here instead of three register writes each. The same as packed_write's
+ * writes: ST (Q latched), RGBAQ with the latched Q, XYZF2 or, with ADC, XYZF3 (kicked, not drawn). */
+int gs_packed_412(const qword *q, u32 n, float *q_latch)
+{
+    u32 k;
+    if (gs_trace()) return 0;   /* register traces: the general path, which logs each write */
+    for (k = 0; k < n; k++, q += 3) {
+        u32 qb;
+        memcpy(q_latch, &q[0].w[2], 4);
+        gs.st = q[0].w[0] | ((u64)q[0].w[1] << 32);
+        memcpy(&qb, q_latch, 4);
+        gs.rgbaq = (q[1].w[0] & 0xFF) | ((u64)(q[1].w[1] & 0xFF) << 8) | ((u64)(q[1].w[2] & 0xFF) << 16) |
+                   ((u64)(q[1].w[3] & 0xFF) << 24) | ((u64)qb << 32);
+        vertex_kick((q[2].w[0] & 0xFFFF) | ((u64)(q[2].w[1] & 0xFFFF) << 16) | ((u64)((q[2].w[2] >> 4) & 0xFFFFFF) << 32) |
+                    ((u64)((q[2].w[3] >> 4) & 0xFF) << 56), 1, !(q[2].w[3] & 0x8000));
+    }
+    return 1;
+}
+
 /* ---- transfers ------------------------------------------------------------------------------------- */
 
 static int trx_changed;   /* the running host->local transfer has changed GS memory */

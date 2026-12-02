@@ -55,6 +55,7 @@ static void packed_write(gif_path *p, u32 r, const qword *q)
 }
 
 static u32 gif_write_inner(gif_path *paths, int path, const qword *q, u32 nq, int walk);
+int gs_packed_412(const qword *q, u32 n, float *q_latch);   /* gs.c: 0 when it leaves them to the general path */
 
 /* the worker's side of a queued write (gs_thread.c) */
 u32 gif_write_back(int path, const qword *q, u32 nq)
@@ -120,6 +121,34 @@ static u32 gif_write_inner(gif_path *paths, int path, const qword *q, u32 nq, in
             if (!p->in_tag && p->eop && path == GIF_PATH1)
                 return i;
             continue;
+        }
+        if (walk && p->flg == 0 && p->nreg == 3 && (p->regs & 0xFFF) == 0x412 && p->reg == 0) {
+            /* the game thread's walk of such a run: nothing in it touches SIGNAL/FINISH/LABEL, so skip it whole */
+            u32 n = (nq - i) / 3, left = p->nloop - p->loop;
+            if (n > left) n = left;
+            if (n) {
+                i += 3 * n;
+                p->loop += n;
+                if (p->loop >= p->nloop) {
+                    p->in_tag = 0;
+                    if (p->eop && path == GIF_PATH1) return i;
+                }
+                continue;
+            }
+        }
+        if (!walk && p->flg == 0 && p->nreg == 3 && (p->regs & 0xFFF) == 0x412 && p->reg == 0) {
+            /* ST RGBAQ XYZF2 vertices (the VU1 draw methods' packets): whole loops at once (gs_packed_412) */
+            u32 n = (nq - i) / 3, left = p->nloop - p->loop;
+            if (n > left) n = left;
+            if (n && gs_packed_412(&q[i], n, &p->q_latch)) {
+                i += 3 * n;
+                p->loop += n;
+                if (p->loop >= p->nloop) {
+                    p->in_tag = 0;
+                    if (p->eop && path == GIF_PATH1) return i;
+                }
+                continue;
+            }
         }
         switch (p->flg) {
         case 0: { /* PACKED */
