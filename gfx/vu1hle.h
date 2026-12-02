@@ -62,8 +62,10 @@ static __forceinline __m128i h_ftoi(__m128 v, float sc)
     __m128i r = _mm_cvttps_epi32(x), big = _mm_castps_si128(_mm_cmpge_ps(x, _mm_set1_ps(2147483648.0f)));
     return _mm_or_si128(_mm_andnot_si128(big, r), _mm_and_si128(big, _mm_set1_epi32(0x7FFFFFFF)));
 }
+static int hle_direct;   /* method 0x030: outputs straight to VU memory (a decline lets the microprogram write them all again) */
 static __forceinline void h_put(u32 q, __m128i v)
 {
+    if (hle_direct) { _mm_storeu_si128((__m128i *)(vu1.mem + (q & (VU1_MEM_BYTES / 16 - 1)) * 16), v); return; }
     hle_waddr[hle_nw] = q & (VU1_MEM_BYTES / 16 - 1);
     _mm_storeu_si128((__m128i *)hle_wval[hle_nw].u, v);
     hle_nw++;
@@ -90,6 +92,34 @@ static __forceinline __m128 h_xform3(__m128 a, __m128 b, __m128 c, __m128 v, int
     return r;
 }
 
+/* h_xform4 / h_xform3 with the overflow checks or-ed into accumulators (tested once a vertex) */
+static __forceinline __m128 h_xform4v(__m128 a, __m128 b, __m128 c, __m128 d, __m128 v, __m128i *acc)
+{
+    __m128 r = _mm_mul_ps(a, h_bc(v, 0)), p, o;
+    __m128i m = big4(r);
+    p = _mm_mul_ps(b, h_bc(v, 1)); m = _mm_or_si128(m, big4(p)); r = _mm_add_ps(r, p); m = _mm_or_si128(m, big4(r));
+    p = _mm_mul_ps(c, h_bc(v, 2)); m = _mm_or_si128(m, big4(p)); r = _mm_add_ps(r, p); m = _mm_or_si128(m, big4(r));
+    o = _mm_mul_ps(d, _mm_set1_ps(1.0f)); m = _mm_or_si128(m, big4(o)); r = _mm_add_ps(r, o); m = _mm_or_si128(m, big4(r));
+    *acc = _mm_or_si128(*acc, m);
+    return r;
+}
+static __forceinline __m128 h_xform3v(__m128 a, __m128 b, __m128 c, __m128 v, __m128i *acc3)
+{
+    __m128 r = _mm_mul_ps(a, h_bc(v, 0)), p;
+    __m128i m = big4(r);
+    p = _mm_mul_ps(b, h_bc(v, 1)); m = _mm_or_si128(m, big4(p)); r = _mm_add_ps(r, p); m = _mm_or_si128(m, big4(r));
+    p = _mm_mul_ps(c, h_bc(v, 2)); m = _mm_or_si128(m, big4(p)); r = _mm_add_ps(r, p); m = _mm_or_si128(m, big4(r));
+    *acc3 = _mm_or_si128(*acc3, m);
+    return r;
+}
+
+/* The skinned loop switches matrices with nearly every influence (a model's bones): the matrices of each block as
+ * the loop prepares them (the normal rows times the light-direction matrix) kept per block address for the run
+ * (VU memory's matrices and lights do not change during it). Same values the loop would compute again. */
+typedef struct hle_bone { u32 gen; int odd; __m128 m24, m25, m26, m27, n28, n29, n30; } hle_bone;
+static hle_bone hle_bones[1024];
+static u32 hle_run_gen = 1;
+
 /* The skinned batch of method 0x030: per vertex a qword (ST in x y, the number of influences in z), then per
  * influence (matrix block address in x, weight 4.12 in y), normal, position. The position and the light-multiplied
  * normal of each influence, times its weight, are summed in order from zero; then colour = ambient + diffuse *
@@ -112,6 +142,7 @@ static int hle_skinned(u32 *pin, u32 *pout, u32 cnt, __m128 amb, __m128 dif, __m
         s16 ninf = (s16)(u16)vh[2];
         __m128 st = _mm_mul_ps(_mm_cvtepi32_ps(_mm_set_epi32(0, 0, vh[1], vh[0])), _mm_set1_ps(1.0f / 4096.0f));
         __m128 nsum = zero, psum = zero, c, q, f, stq, xyz;
+        __m128i b4 = _mm_setzero_si128(), b3 = _mm_setzero_si128();
         float w, fog;
         int i;
         if (ninf < 1) return 0;
@@ -123,28 +154,38 @@ static int hle_skinned(u32 *pin, u32 *pout, u32 cnt, __m128 amb, __m128 dif, __m
             __m128 wt, nn, pp, nt, pt;
             memcpy(&wraw, vu1.mem + ((in * 16u + 4u) & (VU1_MEM_BYTES - 1)), 4);
             if (mat != last) {
-                __m128 a, b2, c2;
+                hle_bone *bn = &hle_bones[mat & 0x3FF];
                 last = mat;
-                *m24 = h_ld(mat + 0); *m25 = h_ld(mat + 1); *m26 = h_ld(mat + 2); *m27 = h_ld(mat + 3);
-                a = h_ld(mat + 4); b2 = h_ld(mat + 5); c2 = h_ld(mat + 6);
-                if (((h_odd(*m24) | h_odd(*m25) | h_odd(*m26) | h_odd(*m27)) & 15) || ((h_odd(a) | h_odd(b2) | h_odd(c2)) & 7))
-                    return -1;
-#define LM(src) _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(h_xform3(l0, l1, l2, (src), &bad)), \
+                if (bn->gen != hle_run_gen) {
+                    __m128 a, b2, c2;
+                    int lbad = 0;
+                    bn->gen = hle_run_gen;
+                    bn->m24 = h_ld(mat + 0); bn->m25 = h_ld(mat + 1); bn->m26 = h_ld(mat + 2); bn->m27 = h_ld(mat + 3);
+                    a = h_ld(mat + 4); b2 = h_ld(mat + 5); c2 = h_ld(mat + 6);
+                    bn->odd = ((h_odd(bn->m24) | h_odd(bn->m25) | h_odd(bn->m26) | h_odd(bn->m27)) & 15) ||
+                              ((h_odd(a) | h_odd(b2) | h_odd(c2)) & 7);
+#define LM(src) _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(h_xform3(l0, l1, l2, (src), &lbad)), \
                     _mm_set_epi32(0, -1, -1, -1)), _mm_and_si128(_mm_castps_si128(src), _mm_set_epi32(-1, 0, 0, 0))))
-                *n28 = LM(a); *n29 = LM(b2); *n30 = LM(c2);
+                    bn->n28 = LM(a); bn->n29 = LM(b2); bn->n30 = LM(c2);
 #undef LM
+                    if (lbad) bn->odd = 1;
+                }
+                if (bn->odd) return -1;
+                *m24 = bn->m24; *m25 = bn->m25; *m26 = bn->m26; *m27 = bn->m27;
+                *n28 = bn->n28; *n29 = bn->n29; *n30 = bn->n30;
             }
             wt = _mm_mul_ps(_mm_cvtepi32_ps(_mm_set1_epi32(wraw)), _mm_set1_ps(1.0f / 4096.0f));
             nn = _mm_cvtepi32_ps(h_ldi(in + 1));
             pp = _mm_cvtepi32_ps(h_ldi(in + 2));
             in += 3;
-            nt = h_xform3(*n28, *n29, *n30, nn, &bad);
-            pt = h_xform4(*m24, *m25, *m26, *m27, pp, &bad);
+            nt = h_xform3v(*n28, *n29, *n30, nn, &b3);
+            pt = h_xform4v(*m24, *m25, *m26, *m27, pp, &b4);
             {   /* vf08 += nt * w (xyz matters), vf12 += pt * w (all lanes) */
-                __m128 a = _mm_mul_ps(nt, wt); bad |= h_big(a) & 7; nsum = _mm_add_ps(a, nsum); bad |= h_big(nsum) & 7;
-                a = _mm_mul_ps(pt, wt); bad |= h_big(a); psum = _mm_add_ps(a, psum); bad |= h_big(psum);
+                __m128 a = _mm_mul_ps(nt, wt); b3 = _mm_or_si128(b3, big4(a)); nsum = _mm_add_ps(a, nsum); b3 = _mm_or_si128(b3, big4(nsum));
+                a = _mm_mul_ps(pt, wt); b4 = _mm_or_si128(b4, big4(a)); psum = _mm_add_ps(a, psum); b4 = _mm_or_si128(b4, big4(psum));
             }
         }
+        bad |= _mm_movemask_ps(_mm_castsi128_ps(b4)) | (_mm_movemask_ps(_mm_castsi128_ps(b3)) & 7);
         if (bad) return -1;
         /* colour: ambient * 1 + diffuse * max(N, 0), then at most the maximum */
         c = h_max(nsum, zero);
@@ -193,6 +234,8 @@ static int hle_m030(void)
     int bad = 0;
 
     hle_nw = 0;
+    hle_direct = 1;
+    hle_run_gen++;   /* the bone cache is per run */
     {   /* per run: vf21 ambient (xyz * I=1), vf22 diffuse scale (w: the colour's alpha word), vf23 maximum (xyz),
          * vf21.w = 1 * mem83.z (fog scale), vf23.w = mem83.w (fog bias) */
         __m128 c83 = h_ld(83);
@@ -258,31 +301,38 @@ static int hle_m030(void)
             __m128 c, p, v, q, f;
             float w, fog;
             in += 3;
+            /* overflow checks: or-ed into two accumulators (every lane / x y z), tested once per vertex */
+            __m128i b4 = _mm_setzero_si128(), b3 = _mm_setzero_si128();
+#define B4(x) (b4 = _mm_or_si128(b4, big4(x)))
+#define B3(x) (b3 = _mm_or_si128(b3, big4(x)))
             /* colour: (n28*nx + n29*ny + n30*nz) * diffuse, at least 0, plus ambient, at most the maximum */
-            c = _mm_mul_ps(n28, h_bc(nn, 0)); bad |= h_big(c) & 7;
-            p = _mm_mul_ps(n29, h_bc(nn, 1)); bad |= h_big(p) & 7; c = _mm_add_ps(c, p); bad |= h_big(c) & 7;
-            p = _mm_mul_ps(n30, h_bc(nn, 2)); bad |= h_big(p) & 7; c = _mm_add_ps(c, p); bad |= h_big(c) & 7;
-            c = _mm_mul_ps(c, dif); bad |= h_big(c) & 7;
+            c = _mm_mul_ps(n28, h_bc(nn, 0)); B3(c);
+            p = _mm_mul_ps(n29, h_bc(nn, 1)); B3(p); c = _mm_add_ps(c, p); B3(c);
+            p = _mm_mul_ps(n30, h_bc(nn, 2)); B3(p); c = _mm_add_ps(c, p); B3(c);
+            c = _mm_mul_ps(c, dif); B3(c);
             c = h_max(c, zero);
-            c = _mm_add_ps(c, amb); bad |= h_big(c) & 7;
+            c = _mm_add_ps(c, amb); B3(c);
             c = h_min(c, cmax);
             /* position: m24*x + m25*y + m26*z + m27*1 */
-            v = _mm_mul_ps(m24, h_bc(pp, 0)); bad |= h_big(v);
-            p = _mm_mul_ps(m25, h_bc(pp, 1)); bad |= h_big(p); v = _mm_add_ps(v, p); bad |= h_big(v);
-            p = _mm_mul_ps(m26, h_bc(pp, 2)); bad |= h_big(p); v = _mm_add_ps(v, p); bad |= h_big(v);
-            p = _mm_mul_ps(m27, one); bad |= h_big(p); v = _mm_add_ps(v, p); bad |= h_big(v);
+            v = _mm_mul_ps(m24, h_bc(pp, 0)); B4(v);
+            p = _mm_mul_ps(m25, h_bc(pp, 1)); B4(p); v = _mm_add_ps(v, p); B4(v);
+            p = _mm_mul_ps(m26, h_bc(pp, 2)); B4(p); v = _mm_add_ps(v, p); B4(v);
+            p = _mm_mul_ps(m27, one); B4(p); v = _mm_add_ps(v, p); B4(v);
             w = _mm_cvtss_f32(h_bc(v, 3));
             if (w == 0.0f) DECLINE(4);
-            q = _mm_div_ps(one, h_bc(v, 3)); bad |= h_big(q) & 1;
+            q = _mm_div_ps(one, h_bc(v, 3)); B4(q);
             /* fog: mem83.w * 1 - mem83.z * w, between 0 and vf06.w */
             {
-                float acc = fogc * 1.0f, pr = fogk * w;
-                f = _mm_sub_ss(_mm_set_ss(acc), _mm_set_ss(pr));
-                bad |= h_big(_mm_set_ss(pr)) & 1; bad |= h_big(f) & 1;
+                __m128 pr = _mm_mul_ss(_mm_set_ss(fogk), _mm_set_ss(w));
+                f = _mm_sub_ss(_mm_mul_ss(_mm_set_ss(fogc), _mm_set_ss(1.0f)), pr);
+                B4(pr); B4(f);
                 f = h_max(f, zero);
                 f = h_min(f, _mm_set_ss(fogmax));
                 fog = _mm_cvtss_f32(f);
             }
+            bad |= _mm_movemask_ps(_mm_castsi128_ps(b4)) | (_mm_movemask_ps(_mm_castsi128_ps(b3)) & 7);
+#undef B4
+#undef B3
             if (bad) DECLINE(3);
             {
                 __m128 xyz = _mm_mul_ps(v, q);   /* q in every lane: x y z times Q */
@@ -349,6 +399,7 @@ static int hle_m1a4(void)
     int bad = 0;
 
     hle_nw = 0;
+    hle_direct = 0;
     memcpy(&w90, vu1.mem + 90 * 16, 4);   /* not 0: the clipper (0x35C) runs after the batches */
     {
         __m128 c83 = h_ld(83);
