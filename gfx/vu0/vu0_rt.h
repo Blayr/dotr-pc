@@ -7,6 +7,8 @@
 #include <xmmintrin.h>
 #include "vu0.h"
 #include "../vu_math.h"
+#include "vu0_impl.h"
+#define vu0_cop2(w) vu0_cop2_k(w)   /* inlined: each call has a constant instruction word */
 
 #define R(n)    ee.r[n].lo
 #define F(n)    ee.f[n]
