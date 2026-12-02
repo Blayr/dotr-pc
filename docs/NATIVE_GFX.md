@@ -86,6 +86,25 @@ The same transform, colour, fog and texture as 0x030, plus:
 
 The skinned loop (0x211-0x26F) is 0x09D's with the clip test.
 
+## The clipper (0x35C-0x57C), read
+
+Entered after 0x1A4 (vi11 = 0) and 0x274 (vi11 = 1) when VU word 90 is set, from the state the main loop leaves
+(vi12 = the packet, vf21/vf22/vf23, the clip register). Per batch of the packet:
+
+- the packet's vertices are rewritten from the main loop's write-backs (STQ.w = the next vertex's input address):
+  STQ <- (s, t as floats, the raw z, address), RGBA <- ITOF0 of it, XYZF <- p2 with p3.w;
+- each vertex with ADC in its F word (a culled triangle) starts a polygon of its triangle's three vertices, copied
+  to a buffer at 0x16B / 0x32B (double-buffered by the packet's address), and the polygon goes through six
+  Sutherland-Hodgman stages, one per plane: z against vf24 = mem82 (0x39C, 0x3DC), then x and y against 1.28 * w
+  (vf24.x / vf24.y: 0x41C, 0x45E, 0x4A0, 0x4E2). Each stage walks the edges with CLIPW + FCAND / FCSET / FCOR on the
+  clip register and cuts an edge with Q = 1 / (d0 - d1) (MULAw / MSUBw, MULq), keeping the vertex count in vi07;
+- the result is transformed and emitted at 0x510-0x575: clip matrix vf16-19 (vi11 = 0: reloaded from 68-71) or,
+  on the lit path (vi11 = 1, 0x548), the height-fog matrix 86-89 too; fog, XYZ (FTOI4), colour; the GIF tag is
+  word 81 + 8 in PRIM (a fan), its NLOOP the vertex count with EOP (ISW at 0x540 / 0x56F), XGKICKed from 0x51.
+
+Ported to C bit-exactly it would end the microprogram's use on the board and in battles (with 0x0E8 and the skinned
+loops of 0x1A4/0x274, which are rare): the open item after the GPU step's groundwork.
+
 ## Design
 
 Layers, from the game down; only the last one knows a graphics API:
