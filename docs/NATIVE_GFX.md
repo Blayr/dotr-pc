@@ -107,7 +107,12 @@ Tried (December 2026): its packet rewrite loop in C with the per-triangle clippi
 executor for the clipping (same exact arithmetic, no stalls or flag queue; every FCAND/FCOR there is at least 4
 pairs after the last CLIP/FCSET, every Q read 7 or more after its DIV): exact, but no faster than the translation
 (its cost is the arithmetic, not the timing), so dropped. A speed-up needs the stages written by hand in vector C as
-the main loops are. Ported to C bit-exactly it would end the microprogram's use on the board and in battles (with 0x0E8 and the skinned
+the main loops are. Measured need: in battles the VU1 worker is ~82% busy (the bottleneck) and ~86% of it is the
+translated clipper. Plan: a build-time generator (gfx/vu1x/gen_vu1clip.py) turning 0x382-0x575 into straight C:
+one statement per instruction on local registers (both units read before either writes; branches with delay
+slots; clip flags and Q immediate, valid by the check above; MAC/status not kept), fast SSE arithmetic with a cheap
+overflow mark; per triangle, registers and the buffer area snapshotted and kicks deferred, so a triangle with an
+overflow is put back and clipped by the translation instead. Ported to C bit-exactly it would end the microprogram's use on the board and in battles (with 0x0E8 and the skinned
 loops of 0x1A4/0x274, which are rare): the open item after the GPU step's groundwork.
 
 ## Design
