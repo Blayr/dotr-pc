@@ -1,6 +1,6 @@
 /* native3d.c - the game's models to the native renderer (render/nr.h nr_draw_model) instead of through VU1.
  *
- * The game has one VU1 program (docs/NATIVE_GFX.md). Its draw methods 0x030, 0x1A4 and 0x274 take batches of raw strip
+ * The game has one VU1 program (docs/NATIVE_GFX.md). Its draw methods (0x030, 0x1A4, 0x0E8, 0x274, 0x580, 0x6D4) take batches of raw strip
  * vertices (places and normals in bones' spaces) and the matrices, light and fog in VU memory 0-89, and write GS
  * vertices. With DOTR_NATIVE=1 such a run is not computed: here, on the thread that runs VU1, its raw vertices and
  * constants are copied into a model record (runs with the same constants and nothing between them share one), and a
@@ -35,6 +35,7 @@ typedef struct record {
     u16 *idx;
 } record;
 
+unsigned gs_native_methods[3];
 static record rec[NREC];
 static unsigned next_rec;
 static record *cur;                /* being filled (the VU1 thread's) */
@@ -76,16 +77,26 @@ void gs_native_model_close(void)
 
 static __forceinline const s32 *qw(u32 a) { return (const s32 *)(vu1.mem + ((a * 16u) & (VU1_MEM_BYTES - 1))); }
 
-/* A VU1 run of method m (0x030, 0x1A4, 0x274): 1 taken, 0 to be run as ever (nothing done) */
+/* the methods: those that clip leave it to the clipper at 0x35C (the GPU here) */
+static int method(u32 m, int *clips, int *height, int *point)
+{
+    *clips = m == 0x1A4 || m == 0x274 || m == 0x6D4;
+    *height = m == 0x0E8 || m == 0x274;
+    *point = m == 0x580 || m == 0x6D4;
+    return m == 0x030 || m == 0x0E8 || m == 0x580 || *clips;
+}
+
+/* A VU1 run of method m: 1 taken, 0 to be run as ever (nothing done) */
 int gs_native_model_run(u32 m)
 {
     u32 in = vif1.top & 0x3FF, a, w90, prim, i;
-    int nv = 0, ninf = 1, nb = 0, k, j, stride;
+    int nv = 0, ninf = 1, nb = 0, k, j, stride, clips, height, point;
     record *r;
     u8 *out;
+    if (!method(m, &clips, &height, &point)) return 0;
     if (!gs_native_on() || !nr_on() || !gs_gpu_only || !gs_fast_on || gfx_no_draw) return 0;
     memcpy(&w90, vu1.mem + 90 * 16, 4);
-    if (m != 0x030 && !(w90 & 0xFFFF)) return 0;              /* without its clipper it drops the triangles instead */
+    if (clips && !(w90 & 0xFFFF)) return 0;              /* without its clipper it drops the triangles instead */
     prim = ((u32)qw(in)[1] >> 15) & 0x7FF;
     if ((prim & 0xF) != 0xC) return 0;                         /* smooth-shaded strips: all there are */
     /* the shape of the run */
@@ -174,7 +185,7 @@ int gs_native_model_run(u32 m)
     memcpy(&vu1.vf[24], vu1.mem + last_mat * 16, 64);
     memcpy(&vu1.vf[16], vu1.mem + 68 * 16, 64);
     vu1.vi[2] = 0;
-    vu1.tpc = m == 0x030 ? 0x09C : 0x57E;
+    vu1.tpc = clips ? 0x57E : 0x09C;
     return 1;
 }
 
@@ -193,8 +204,9 @@ void gs_native_model(u32 n)
     nr_target tg;
     float uv[4], zscale;
     u32 box[4], zmax;
-    int from_target;
+    int from_target, clips, height, point;
     if (!r->busy) return;
+    method((u32)r->method, &clips, &height, &point);
     s = gs_native_state();
     if (s && r->ni >= 3) {
         uv[0] = (float)r->smin / 4096.0f * (float)(1 << s->tw); uv[2] = (float)r->smax / 4096.0f * (float)(1 << s->tw);
@@ -214,12 +226,15 @@ void gs_native_model(u32 n)
             mc.clip_z[0] = MQ(82)[2]; mc.clip_z[1] = MQ(82)[3];
             mc.origin[0] = (float)(c->xyoffset & 0xFFFF) / 16.0f; mc.origin[1] = (float)((c->xyoffset >> 32) & 0xFFFF) / 16.0f;
             mc.zscale = zscale;
-            mc.two_step = r->method != 0x030; mc.height_fog = r->method == 0x274; mc.fog_max = r->fog_max;
+            mc.two_step = clips || point; mc.height_fog = height; mc.fog_max = r->fog_max;
+            mc.point_light = point;
+            memcpy(mc.point_colour, MQ(84), 16); memcpy(mc.point_place, MQ(85), 16);
             if (st.x0 < st.x1 && st.y0 < st.y1) {
                 nr_draw_model(&tg, &st, &mc, r->ninf, r->v, r->nv, r->idx, r->ni);
                 gs_fast_native_mark(st.x0, st.y0, st.x1, st.y1, st.depth_write);
             }
             gs_native_count(0, NULL);
+            gs_native_methods[height ? 0 : point ? 1 : 2]++;
         }
     }
     InterlockedExchange(&r->busy, 0);

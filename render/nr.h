@@ -73,6 +73,8 @@ typedef struct nr_model {       /* as the shader's constants (vectors of 4 float
     float zscale;                       /* the game's depth values to 0-1 */
     int32_t two_step, height_fog;
     float fog_max;
+    float point_colour[4], point_place[4];   /* point_light: strength point_colour[3] - point_place[3] * distance */
+    int32_t point_light, pad[3];
 } nr_model;
 
 typedef struct nr_backend {

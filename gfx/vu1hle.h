@@ -722,8 +722,8 @@ static int hle_try(void)
     int done;
     memcpy(&m, vu1.mem, 4);
     m &= 0xFFFF;
-    if (m != 0x030 && m != 0x1A4 && m != 0x274) return 0;
     if (hle_mode == 1 && gs_native_model_run(m)) return 1;   /* native3d.c: the GPU does it */
+    if (m != 0x030 && m != 0x1A4 && m != 0x274) return 0;
     csr = _mm_getcsr();
     _mm_setcsr((csr & ~0x6000u & ~0x3Fu) | 0x6000u | 0x8040u | 0x1F80u);   /* as run_begin: RZ, FTZ, DAZ, masked */
     done = m == 0x030 ? hle_m030() : hle_m1a4(m == 0x274);

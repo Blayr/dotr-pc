@@ -128,6 +128,8 @@ cbuffer modelc : register(b1)
     float  height_k, height_b, depth_k, depth_b;   // depth fog: depth_b - depth_k * distance
     float2 clip_z, origin;       // two_step: nearest and farthest; origin: the target's corner in screen coordinates
     float  zscale; int two_step, height_fog; float fog_max;
+    float4 point_colour, point_place;              // point_light: its strength is colour.w - place.w * distance
+    int    point_light; int3 pad1_;
 };
 
 struct MIn {
@@ -147,23 +149,32 @@ MOut vs_model(MIn i)
 {
     MOut o;
     float4 p = 0;
-    float3 n = 0;
+    float3 n = 0, nv = 0;
     [unroll] for (int k = 0; k < NINF; k++) {
         int b = i.p[k].w;
         float w = (float)i.n[k].w / 4096.0f;
         if (w != 0.0f) {
             p += (bone[b] * (float)i.p[k].x + bone[b + 1] * (float)i.p[k].y + bone[b + 2] * (float)i.p[k].z + bone[b + 3]) * w;
+            nv += (bone[b].xyz * (float)i.n[k].x + bone[b + 1].xyz * (float)i.n[k].y + bone[b + 2].xyz * (float)i.n[k].z) * w;
             n += (bone[b + 4].xyz * (float)i.n[k].x + bone[b + 5].xyz * (float)i.n[k].y + bone[b + 6].xyz * (float)i.n[k].z) * w;
         }
     }
     n = light[0].xyz * n.x + light[1].xyz * n.y + light[2].xyz * n.z;
-    o.col = float4(floor(min(ambient.rgb + diffuse.rgb * max(n, 0.0f), colour_max.rgb)), floor(diffuse.a));
+    float3 l = max(n, 0.0f);
+    if (point_light) {           // the game's own formula: towards it over the distance squared, each part at most 1
+        float3 d = point_place.xyz - p.xyz;
+        float len = max(length(d), 1e-6f);
+        float lit = dot(min(d / (len * len), 1.0f), nv);
+        l += min(max(point_colour.rgb * lit, 0.0f) * max(point_colour.w - point_place.w * len, 0.0f), point_colour.rgb);
+    }
+    o.col = float4(floor(min(ambient.rgb + diffuse.rgb * l, colour_max.rgb)), floor(diffuse.a));
     float dist = p.w;
     o.clip = 1.0f;
     if (two_step) {
         dist = p.z;
         o.clip = float2(p.z - clip_z.x, clip_z.y - p.z);
         p = view[0] * p.x + view[1] * p.y + view[2] * p.z + view[3];
+        if (point_light) dist = p.w;
     }
     o.fog.x = depth_b - depth_k * dist;
     o.fog.y = height_fog ? height_b - (height[0] * p.x + height[1] * p.y + height[2] * p.z + height[3] * p.w).y * height_k : 0.0f;

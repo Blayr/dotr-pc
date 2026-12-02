@@ -12,4 +12,5 @@
 int  gs_native_state_of(const fast_state *s, u64 tex0, float *uv, u32 *box, nr_state *o, int *from_target, int model);
 void gs_native_count(int old, const char *why);   /* a model: drawn, or not (why NULL: gs_native_state_of's reason) */
 void gs_native_model(u32 n);
+extern unsigned gs_native_methods[3];             /* models drawn: with height fog, with a point light, plain */
 #endif

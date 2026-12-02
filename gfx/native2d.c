@@ -487,7 +487,9 @@ void gs_native_field(void)
     hw_log(2, "native: %llu shapes in %llu draws (%llu triangles), textures %llu made / %llu found, %u read back, %llu KB sent late; to the old path: %s",
            n_native, nr_stats.draws, nr_stats.tris, nr_stats.tex_made, nr_stats.tex_found, n_back, gs_gpu_late_blocks / 4, o ? b + 2 : "none");
     if (n_model | n_model_not)
-        hw_log(2, "native: %llu models (%llu triangles), %llu not drawn", n_model, nr_stats.model_tris, n_model_not);
+        hw_log(2, "native: %llu models (%llu triangles; %u with height fog, %u with a point light), %llu not drawn", n_model,
+               nr_stats.model_tris, gs_native_methods[0], gs_native_methods[1], n_model_not);
+    memset(gs_native_methods, 0, sizeof gs_native_methods);
     n_model = n_model_not = 0;
     n_native = 0; n_back = 0; gs_gpu_late_blocks = 0; memset(n_old, 0, sizeof n_old); memset(&nr_stats, 0, sizeof nr_stats);
 }

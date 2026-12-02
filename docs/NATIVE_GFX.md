@@ -187,10 +187,12 @@ sends into that. For now both draw into the fast renderer's render targets, so t
   "native": A+D register 0x7F, which nothing else uses). It travels through the game's draw lists, so the order against
   the 3D is the game's. The registers after it are taken together as a shape (sprites, strips, fans, lines, points);
   a state `nr.h` has no word for goes down the old path.
-- **Models** (`native3d.c`): a VU1 run of draw method 0x030, 0x1A4 or 0x274 is not computed. Its raw vertices and VU
+- **Models** (`native3d.c`): A VU1 run of any of its six draw methods is not computed. Its raw vertices and VU
   memory 0-89 (matrices, light, fog) are copied into a record and a marker takes its place in the stream; the GPU
   transforms, lights, fogs and clips. Surveyed over every screen: always smooth-shaded strips, 16-bit values, at most 8
-  bones and 5 influences a vertex, always with the clipper. Methods 0x0E8, 0x580 and 0x6D4 still run on the CPU.
+  bones and 5 influences a vertex, always with the clipper. 0x0E8 and 0x274 add the
+  height fog, 0x580 and 0x6D4 a point light (the stone circle's flash). Nothing of the VU1 program runs any more after its
+  start-up (`DOTR_VU1_STATS`: 0 programs on every screen).
 - **Fog per pixel**: the PS2's clipper works fog out again at the points where it cuts a triangle; worked out per vertex
   and interpolated from behind the camera it tinted the battles' light shafts. Per pixel it matches.
 - **Textures** are decoded from GS memory's CPU copy (`gs_vram`) and kept by content hash. That copy must be what the GPU
@@ -219,7 +221,7 @@ GS thread 6.2 -> 2.8), about 130-175 -> 248 fields/s; battle sweep 1-12,
 mean frame 12.3 -> 7.1 ms.
 
 Next: vertices are still unpacked into VU memory first (the model files' vertex data is referenced in place and could
-stay on the GPU); then the remaining methods (0x0E8, 0x580, 0x6D4), screen effects, and targets that are not GS memory
+stay on the GPU); then screen effects, and targets that are not GS memory
 views at all. The game thread is the slowest one now.
 
 ## Steps
