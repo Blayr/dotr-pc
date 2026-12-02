@@ -239,3 +239,17 @@ views at all. The game thread is the slowest one now.
    dialogue backdrops first, then the board, then the battles.
 4. Screen effects (blur, soft focus, frame to texture) as render-to-texture passes, when a screen uses them.
 5. Retire the VU1 and GS emulation for what the native path covers.
+
+## Where this stopped (2 December 2026), and later ideas
+
+Steps 1-3 and the battles are done behind `DOTR_NATIVE=1`, off by default. Put off for another day, in this order:
+
+1. Render targets of the native renderer's own instead of views of GS memory (step 5's last part). The next two need it.
+2. Higher internal resolution, as a setting: the picture is still 640x448, scaled up.
+3. 60 fps or more at the same game speed: the game steps once per frame, so draw pictures between two steps by
+   interpolating the models' matrices and the camera (about one game step of delay; match models between steps, do not
+   blend across camera cuts). Not tried.
+4. HD textures: not looked into; textures are already kept by a hash of their content, which could name replacements.
+
+Open: the half-second frame in Gaia The Fierce Knight's battle (native or not); the slow battles listed above; play
+testing by hand before native becomes the default; weak PCs not tried.
