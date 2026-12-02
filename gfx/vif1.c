@@ -1,5 +1,6 @@
 /* vif1.c - VIF1: VIFcode interpreter, every UNPACK form, MPG, DIRECT/DIRECTHL, double buffering. */
 #include "gfx_internal.h"
+#include <emmintrin.h>
 
 vif1_state vif1;
 
@@ -276,6 +277,26 @@ static u32 unpack_whole(u32 cmd, const u32 *w, u32 avail)
          * next vector's x) and [b c] shifted by 16 for the second (w past the data: 0) */
         int usn = (vif1.code >> 14) & 1;
 #define E16(x) (usn ? (u32)(x) & 0xFFFFu : (u32)(s32)(s16)(x))
+        if (vif1.mode == 0 && wl == cl && wl) {
+            /* the common case (models' vertex data): no row/col offset, no skipping writes: the two vectors with SSE
+             * (halfwords a.lo a.hi b.lo b.hi -> the first, b.hi c.lo c.hi 0 -> the second, as the loop below) */
+            const __m128i z = _mm_setzero_si128();
+            while (vif1.num >= 2 && avail - used >= 3 && vif1.remain >= 3) {
+                __m128i h = _mm_set_epi32(0, (int)w[used + 2], (int)w[used + 1], (int)w[used]);
+                __m128i h2 = _mm_srli_si128(h, 6);   /* b.hi c.lo c.hi 0 ... */
+                __m128i v0, v1;
+                if (usn) { v0 = _mm_unpacklo_epi16(h, z); v1 = _mm_unpacklo_epi16(h2, z); }
+                else { v0 = _mm_srai_epi32(_mm_unpacklo_epi16(h, h), 16); v1 = _mm_srai_epi32(_mm_unpacklo_epi16(h2, h2), 16); }
+                v1 = _mm_and_si128(v1, _mm_set_epi32(0, -1, -1, -1));
+                _mm_storeu_si128((__m128i *)(vu1.mem + (vif1.addr & (VU1_MEM_BYTES - 1))), v0);
+                _mm_storeu_si128((__m128i *)(vu1.mem + ((vif1.addr + 16) & (VU1_MEM_BYTES - 1))), v1);
+                vif1.addr += 32;
+                vif1.cl = (vif1.cl + 2) % wl;
+                vif1.num -= 2;
+                used += 3;
+                vif1.remain -= 3;
+            }
+        }
         while (vif1.num >= 2 && avail - used >= 3 && vif1.remain >= 3) {
             u32 a = w[used], b = w[used + 1], c = w[used + 2], k, j;
             u32 v[2][4] = { { E16(a), E16(a >> 16), E16(b), E16(b >> 16) }, { E16(b >> 16), E16(c), E16(c >> 16), 0 } };
@@ -298,6 +319,18 @@ static u32 unpack_whole(u32 cmd, const u32 *w, u32 avail)
         return used;
     }
     if (unpack_vl(cmd) != 0) return 0;
+    if (vw == 4 && vif1.mode == 0 && wl == cl && wl) {   /* V4-32, no offset, no skipping: plain copies */
+        while (vif1.num && avail - used >= 4 && vif1.remain >= 4) {
+            memcpy(vu1.mem + (vif1.addr & (VU1_MEM_BYTES - 1)), w + used, 16);
+            vif1.addr += 16;
+            vif1.cl = (vif1.cl + 1) % wl;
+            vif1.num--;
+            used += 4;
+            vif1.remain -= 4;
+        }
+        if (used && vif1.remain == 0) unpack_finish();
+        return used;
+    }
     while (vif1.num && avail - used >= vw && vif1.remain >= vw) {
         u32 in[5] = { 0, 0, 0, 0, 0 }, k;
         for (k = 0; k < vw; k++) in[k] = w[used + k];
