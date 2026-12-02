@@ -106,6 +106,18 @@ Layers, from the game down; only the last one knows a graphics API:
 Checking: every step compares pictures against the exact renderer (the survey scripts and scenarios with `--shots`,
 pixel difference per screen), as the fusion tint was checked.
 
+## Done so far
+
+- `gfx/vu1hle.h`: methods 0x030 and 0x1A4 in C, bit-identical to the microprogram (the 0x1A4 clipper at 0x35C still
+  runs in the microprogram, handed the state the main loop leaves). Checked with `DOTR_VU1HLE=verify` (every batch,
+  board scenario: 0 differences) and `verify:200` over `tests/padscripts/continue_to_duel.txt` (title, menus,
+  Continue, campaign map, a duel: ~3,100 batches, 0 differences, 0 declined); screenshots bit-identical. Board: VU1
+  instructions still emulated per field 1.8 M -> 0.22 M, VU1 time 7.2 -> 4.0 ms per field.
+- Next: the GPU step. One command per batch into the GS stream (draw order kept) carrying the raw vertices, the
+  matrices and constants; fast.c uploads them and a vertex shader does the transform, colour, fog and cull. Open
+  points: the dirty rectangle without CPU positions, the PS2's whole-triangle cull and its clipper in the shader,
+  CPU vertices for draws the fast renderer hands to the exact path.
+
 ## Steps
 
 1. Draw list + texture cache + D3D11 backend, empty hooks; switch `DOTR_NATIVE=1` (off by default).

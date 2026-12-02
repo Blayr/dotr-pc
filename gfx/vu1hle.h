@@ -10,7 +10,8 @@
  *
  *   DOTR_VU1HLE=0       off (the interpreter / translated microprogram for everything)
  *   DOTR_VU1HLE=verify  every run both ways from the same state: VU memory, the GIF packet, the carried matrix
- *                       registers and the end pc must match; differences are logged (the first 20 in detail)
+ *                       registers and the end pc must match; differences are logged (the first 20 in detail).
+ *                       verify:N checks one run in N (the others in C), for long runs
  *
  * State a method leaves for later runs: the matrices (vf24-30, vf16-19: a batch header of 0x7FFF reuses them) and
  * the end pc (the E bit's delay slot branches to 0, so MSCNT restarts at the dispatcher). Temporaries are not kept;
@@ -20,6 +21,7 @@
 #define DOTR_VU1HLE_H
 
 static int hle_mode = -1;          /* 0 off, 1 on, 2 verify */
+static unsigned hle_every = 1, hle_seen;   /* verify:N checks one run in N */
 /* hle_runs, hle_declined: vu1.c (the stats line) */
 
 #define HLE_MAXQ 1024
@@ -533,7 +535,6 @@ static void run_program(void);   /* vu1x_run's own choice (translated or interpr
 static int hle_verify_run(void)
 {
     static vu1_state *before, *after_i;
-    static u8 gif_before[512];
     static int checked, differ;
     u32 hi_, hh;
     int done, i, first = -1;
@@ -541,22 +542,21 @@ static int hle_verify_run(void)
         before = (vu1_state *)malloc(sizeof *before); after_i = (vu1_state *)malloc(sizeof *after_i);
         if (!before || !after_i) return 0;
     }
+    /* the GIF parser's state is not saved: the interpreter's run (xk_mode 2) only hashes its packets, and with GS
+     * processing on the worker thread that state belongs to the worker (restoring it from here hung the GS) */
     memcpy(before, &vu1, sizeof vu1);
-    memcpy(gif_before, gif_state_ptr(), gif_state_size());
     xk_mode = 2; xk_hash = 0; xk_kicks = 0;
     run_program();
     hi_ = xk_hash;
     memcpy(after_i, &vu1, sizeof vu1);
     /* back to the state before, and this file's run for real (its packet drawn and hashed) */
     memcpy(&vu1, before, sizeof vu1);
-    memcpy(gif_state_ptr(), gif_before, gif_state_size());
     xk_mode = 1; xk_hash = 0; xk_kicks = 0;
     done = hle_try();
     hh = xk_hash;
     xk_mode = 0;
     if (!done) {   /* declined: the interpreter's run for real */
         memcpy(&vu1, before, sizeof vu1);
-        memcpy(gif_state_ptr(), gif_before, gif_state_size());
         run_program();
         return 1;
     }
@@ -602,7 +602,7 @@ static int hle_verify_run(void)
             }
         }
     }
-    if ((checked & 4095) == 0) hw_log(2, "vu1hle: %d runs checked, %d differ, %llu declined", checked, differ,
+    if ((checked & 1023) == 0) hw_log(2, "vu1hle: %d runs checked, %d differ, %llu declined", checked, differ,
                                       (unsigned long long)hle_declined);
     return 1;
 }
@@ -613,6 +613,7 @@ static int hle_dispatch(void)
     if (hle_mode < 0) {
         const char *e = getenv("DOTR_VU1HLE");
         hle_mode = !e ? 1 : (e[0] == '0') ? 0 : (e[0] == 'v') ? 2 : 1;
+        if (hle_mode == 2 && strchr(e, ':')) hle_every = (unsigned)atoi(strchr(e, ':') + 1) ? (unsigned)atoi(strchr(e, ':') + 1) : 1;
         if (hle_mode) hw_log(2, "vu1hle: draw method 0x030 in C%s", hle_mode == 2 ? " (verified against the interpreter)" : "");
     }
     if (!hle_mode || (vu1.tpc & 0x7FF) != 0) return 0;
@@ -620,6 +621,7 @@ static int hle_dispatch(void)
         u32 m;
         memcpy(&m, vu1.mem, 4);
         if ((m & 0xFFFF) != 0x030 && (m & 0xFFFF) != 0x1A4) return 0;
+        if (++hle_seen % hle_every) return hle_try();
         return hle_verify_run();
     }
     return hle_try();
