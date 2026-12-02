@@ -652,6 +652,7 @@ static void test_dma_chain(void)
         k.channel = HW_DMA_VIF1; k.mode = 1; k.tte = 1; k.tadr = 0x300000;
         CHECK(gfx_dma_kick(&k));
     }
+    gs_flush();   /* a DMA's end only starts the queued drawing (gs_flush_async): wait for it before reading */
     CHECKEQ(gs_read_pixel(PSMCT32, 0, 10, 2, 0), 0x80CCAABB);
     CHECKEQ(gs_read_pixel(PSMCT32, 0, 10, 4, 0), 0);
     CHECKEQ(vif1.mark, 0x1234);
@@ -693,6 +694,7 @@ static void test_display_and_capture(void)
         k.channel = HW_DMA_GIF; k.madr = 0x200000; k.qwc = (u32)npk; npk = 0;
         gfx_dma_kick(&k);
     }
+    gs_flush();   /* as above: the DMA's drawing finished before reading */
     before = gs_read_pixel(PSMCT32, 0, 10, 15, 15);
     CHECKEQ(before, 0x80030201);
     capture_begin_frame();       /* file written */
