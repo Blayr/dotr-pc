@@ -57,7 +57,7 @@ typedef struct nr_target {      /* compared with memcmp */
 
 /* A model's strips, transformed and lit on the GPU. A vertex: its texture coordinates (1 / 4096 of the texture), then
  * 1, 2 or NR_MAX_INF nr_influences: its place and normal in a bone's space and how much that bone counts. */
-#define NR_MAX_INF 5
+#define NR_MAX_INF 7             /* (with the texture coordinates 15 vertex attributes: every API has 16) */
 #define NR_BONE_ROWS 64
 typedef struct nr_influence { int16_t p[3], bone, n[3], weight; } nr_influence;    /* bone: its first row; weight: 4096 = 1 */
 #define NR_MODEL_STRIDE(ninf) (4 + (int)sizeof(nr_influence) * (ninf))

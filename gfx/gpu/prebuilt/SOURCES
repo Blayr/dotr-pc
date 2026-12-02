@@ -14,7 +14,7 @@ fast_zload_ps fast_conv.hlsl e87210c1ae1dd8ea1ce06c68c7c7247c8b4e4daa1cae2a4a8b6
 fast_zstore_cs fast_conv.hlsl e87210c1ae1dd8ea1ce06c68c7c7247c8b4e4daa1cae2a4a8b60753abdd822f5
 nr_model1_vs ../../render/nr.hlsl 4b51ad898d65edcf410cd2d085d6760f2208ac60c0f22092adea5809bf72da0f
 nr_model2_vs ../../render/nr.hlsl 4b51ad898d65edcf410cd2d085d6760f2208ac60c0f22092adea5809bf72da0f
-nr_model5_vs ../../render/nr.hlsl 4b51ad898d65edcf410cd2d085d6760f2208ac60c0f22092adea5809bf72da0f
+nr_model7_vs ../../render/nr.hlsl 4b51ad898d65edcf410cd2d085d6760f2208ac60c0f22092adea5809bf72da0f
 nr_model_ps ../../render/nr.hlsl 4b51ad898d65edcf410cd2d085d6760f2208ac60c0f22092adea5809bf72da0f
 nr_ps ../../render/nr.hlsl 4b51ad898d65edcf410cd2d085d6760f2208ac60c0f22092adea5809bf72da0f
 nr_vs ../../render/nr.hlsl 4b51ad898d65edcf410cd2d085d6760f2208ac60c0f22092adea5809bf72da0f

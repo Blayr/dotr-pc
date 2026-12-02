@@ -190,9 +190,12 @@ sends into that. For now both draw into the fast renderer's render targets, so t
 - **Models** (`native3d.c`): A VU1 run of any of its six draw methods is not computed. Its raw vertices and VU
   memory 0-89 (matrices, light, fog) are copied into a record and a marker takes its place in the stream; the GPU
   transforms, lights, fogs and clips. Surveyed over every screen: always smooth-shaded strips, 16-bit values, at most 8
-  bones and 5 influences a vertex, always with the clipper. 0x0E8 and 0x274 add the
+  bones, always with the clipper; up to 5 influences a vertex at first sight, more in some battles (7 are drawn natively). 0x0E8 and 0x274 add the
   height fog, 0x580 and 0x6D4 a point light (the stone circle's flash). Nothing of the VU1 program runs any more after its
   start-up (`DOTR_VU1_STATS`: 0 programs on every screen).
+  Wide check: battles 13-330 (286 animations, mean 7.0 ms a frame), no model refused; after the limit went to 7, battles
+  13-120 ran no VU1 program after start-up. Still heavy: Rhaimundos of the Red Sword (51 ms average), Larvae Moth (36,
+  41 without), Petit Moth (26). Gaia The Fierce Knight has one frame of about half a second, native or not: open.
 - **Fog per pixel**: the PS2's clipper works fog out again at the points where it cuts a triangle; worked out per vertex
   and interpolated from behind the camera it tinted the battles' light shafts. Per pixel it matches.
 - **Textures** are decoded from GS memory's CPU copy (`gs_vram`) and kept by content hash. That copy must be what the GPU

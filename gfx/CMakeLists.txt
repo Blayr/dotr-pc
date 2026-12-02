@@ -79,7 +79,7 @@ foreach(fe "fast_vs;fast_draw;vs_5_0;vs_main" "fast_ps;fast_draw;ps_5_0;ps_main"
 endforeach()
 # the native renderer's (render/nr.hlsl): shapes, and models by how many bones a vertex can have
 foreach(v "nr_vs vs vs_main 1" "nr_ps ps ps_main 1" "nr_model1_vs vs vs_model 1" "nr_model2_vs vs vs_model 2"
-          "nr_model5_vs vs vs_model 5" "nr_model_ps ps ps_model 1")
+          "nr_model7_vs vs vs_model 7" "nr_model_ps ps ps_model 1")
   separate_arguments(v UNIX_COMMAND "${v}")
   list(GET v 0 out)
   list(GET v 1 kind)

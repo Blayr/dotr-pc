@@ -8,7 +8,7 @@
 #include "nr_ps.h"
 #include "nr_model1_vs.h"
 #include "nr_model2_vs.h"
-#include "nr_model5_vs.h"
+#include "nr_model7_vs.h"
 #include "nr_model_ps.h"
 
 #define RELEASE(p, T) do { if (p) { T##_Release(p); (p) = NULL; } } while (0)
@@ -235,7 +235,7 @@ const nr_backend *nr_d3d11_backend(void *device, void *context)
     static const nr_backend b = { "Direct3D 11", tex_create, tex_free, draw, model, shutdown_ };
     static const struct { const void *p; SIZE_T n; int ninf; } mv[3] = {
         { g_nr_model1_vs, sizeof g_nr_model1_vs, 1 }, { g_nr_model2_vs, sizeof g_nr_model2_vs, 2 },
-        { g_nr_model5_vs, sizeof g_nr_model5_vs, NR_MAX_INF } };
+        { g_nr_model7_vs, sizeof g_nr_model7_vs, NR_MAX_INF } };
     int i, k;
     static const D3D11_INPUT_ELEMENT_DESC el[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
