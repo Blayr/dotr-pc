@@ -120,6 +120,10 @@ pixel difference per screen), as the fusion tint was checked.
 - Board, uncapped (`--fast`), everything above in both: VU1 draw methods in C off / on: 104.9 / 132.6 fields per
   second, total CPU 25.8 / 21.7 ms per field (all threads, task-clock). No thread is saturated any more on the Deck
   (GS worker ~85%, VU1 worker ~73%, game ~55% busy; GPU ~60%): on a 2-core PC the total is what counts.
+- Tried and dropped: skipping uploads that change nothing in GS memory (DOTR_UPLOAD_STATS showed ~75% of the
+  board's upload chunks do change it: the game streams different textures through the same small texture area of
+  GS memory for each model, so an address-keyed cache cannot keep them). What would help: a texture cache keyed by
+  content (decoded copies found again by the data's hash), as PS2 emulators do.
 - Next: the GPU step. One command per batch into the GS stream (draw order kept) carrying the raw vertices, the
   matrices and constants; fast.c uploads them and a vertex shader does the transform, colour, fog and cull. Open
   points: the dirty rectangle without CPU positions, the PS2's whole-triangle cull and its clipper in the shader,
