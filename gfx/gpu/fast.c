@@ -690,19 +690,19 @@ static int resolve_hit;              /* the last resolve returned last_st itself
  * is drawn (depth test NEVER, scissor empty) */
 static int prog_on = 1;   /* DOTR_FAST_PROG=0: those blends go to the exact path as before */
 
-static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
+static bstate res_st;                /* resolve's result: the state of the last primitive resolved (serial st_serial) */
+static int resolve(const fast_state *s, u32 tlo, u32 thi, const bstate **out)
 {
     bstate st;
     int ks_mode = 0, dkey = 0, direct = 0, fb16, need_h, i, prog = 0;
     UINT8 wmask = 15;
     ftex *t = NULL;
     static fast_state last_s;       /* the previous primitive's state, resolved into last_st in epoch last_epoch */
-    static bstate last_st;
     static u32 last_tag;
     resolve_hit = 0;
     if (last_epoch == fast_epoch &&
         ((gs_fast_state_tag && gs_fast_state_tag == last_tag) || !memcmp(s, &last_s, sizeof *s))) {   /* the same state */
-        *out = last_st;
+        *out = &res_st;   /* no copy: tens of thousands of primitives a picture share one state */
         resolve_hit = 1;
         return 1;
     }
@@ -831,8 +831,8 @@ static int resolve(const fast_state *s, u32 tlo, u32 thi, bstate *out)
         st.sc.left = s->scx0; st.sc.top = s->scy0; st.sc.right = x1; st.sc.bottom = y1;
         if (st.sc.right <= st.sc.left || st.sc.bottom <= st.sc.top) return 2;   /* nothing inside */
     }
-    last_s = *s; last_st = st; last_epoch = fast_epoch; last_tag = gs_fast_state_tag; st_serial++;
-    *out = st;
+    last_s = *s; res_st = st; last_epoch = fast_epoch; last_tag = gs_fast_state_tag; st_serial++;
+    *out = &res_st;
     return 1;
 }
 
@@ -890,12 +890,12 @@ static int prog_copy(ftarget *t, int x0, int y0, int x1, int y1)
 
 int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_prim *gp, u32 tlo, u32 thi)
 {
-    bstate st;
+    const bstate *sp;
     int i, rr;
     if (!gs_fast_on) return 0;
-    rr = resolve(s, tlo, thi, &st);
+    rr = resolve(s, tlo, thi, &sp);
     if (rr != 1) return rr == 2;
-    if (st.ct->stale || (st.zt && st.zt->stale)) {   /* drawing over GS memory written since the target was loaded */
+    if (sp->ct->stale || (sp->zt && sp->zt->stale)) {   /* drawing over GS memory written since the target was loaded */
         int k, nv = type == 6 ? 2 : 3;
         s32 mnx = v[0].x, mxx = v[0].x, mny = v[0].y, mxy = v[0].y;
         for (k = 1; k < nv; k++) {
@@ -904,9 +904,9 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
             if (v[k].y < mny) mny = v[k].y;
             if (v[k].y > mxy) mxy = v[k].y;
         }
-        stale_fix(&st, mnx >> 4, mny >> 4, (mxx + 15) >> 4, (mxy + 15) >> 4);
+        stale_fix(sp, mnx >> 4, mny >> 4, (mxx + 15) >> 4, (mxy + 15) >> 4);
     }
-    if (st.prog) {   /* its own draw, over a copy of the target under its box */
+    if (sp->prog) {   /* its own draw, over a copy of the target under its box */
         int k, nv = type == 6 ? 2 : 3;
         s32 mnx = v[0].x, mxx = v[0].x, mny = v[0].y, mxy = v[0].y;
         for (k = 1; k < nv; k++) {
@@ -915,15 +915,14 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
             if (v[k].y < mny) mny = v[k].y;
             if (v[k].y > mxy) mxy = v[k].y;
         }
-        if (!prog_copy(st.ct, mnx >> 4, mny >> 4, (mxx + 15) >> 4, (mxy + 15) >> 4)) return 0;
+        if (!prog_copy(sp->ct, mnx >> 4, mny >> 4, (mxx + 15) >> 4, (mxy + 15) >> 4)) return 0;
     }
     /* the batch goes on while the state is the same: known without comparing when both are resolve's cached state */
-    if (nvq && (nvq + 6 > VB_VERTS || (!(resolve_hit && cur_serial == st_serial) && memcmp(&st, &cur, sizeof st) != 0))) {
+    if (nvq && (nvq + 6 > VB_VERTS || (cur_serial != st_serial && memcmp(sp, &cur, sizeof cur) != 0))) {
         flush_batch();
         if (last_epoch != fast_epoch) { last_epoch = ~0u; return gs_fast_prim(s, v, type, gp, tlo, thi); }   /* never, but safe */
     }
-    cur = st;
-    cur_serial = resolve_hit ? st_serial : 0;
+    if (cur_serial != st_serial) { cur = *sp; cur_serial = st_serial; }   /* cur holds res_st of that serial already */
     {
         float zs = zscale_of(s->zpsm);
         u32 zm = zmax_of(s->zpsm);
@@ -946,8 +945,8 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
             nvq += 3;
         }
     }
-    st.ct->dirty = 1;
-    if (st.zt && (st.depth & 4)) st.zt->dirty = 1;
+    sp->ct->dirty = 1;
+    if (sp->zt && (sp->depth & 4)) sp->zt->dirty = 1;
     {   /* the primitive's box in pixels, within the scissor: what the targets now hold newer than GS memory */
         int k, nv = type == 6 ? 2 : 3;
         s32 mnx = v[0].x, mxx = v[0].x, mny = v[0].y, mxy = v[0].y;
@@ -959,15 +958,15 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
             if (v[k].y > mxy) mxy = v[k].y;
         }
         x0 = mnx >> 4; y0 = mny >> 4; x1 = ((mxx + 15) >> 4) + 1; y1 = ((mxy + 15) >> 4) + 1;
-        if (x0 < (int)st.sc.left) x0 = (int)st.sc.left;
-        if (y0 < (int)st.sc.top) y0 = (int)st.sc.top;
-        if (x1 > (int)st.sc.right) x1 = (int)st.sc.right;
-        if (y1 > (int)st.sc.bottom) y1 = (int)st.sc.bottom;
-        target_mark(st.ct, x0, y0, x1, y1);
-        if (st.zt && (st.depth & 4)) target_mark(st.zt, x0, y0, x1, y1);
+        if (x0 < (int)sp->sc.left) x0 = (int)sp->sc.left;
+        if (y0 < (int)sp->sc.top) y0 = (int)sp->sc.top;
+        if (x1 > (int)sp->sc.right) x1 = (int)sp->sc.right;
+        if (y1 > (int)sp->sc.bottom) y1 = (int)sp->sc.bottom;
+        target_mark(sp->ct, x0, y0, x1, y1);
+        if (sp->zt && (sp->depth & 4)) target_mark(sp->zt, x0, y0, x1, y1);
     }
     n_fast++;
-    if (st.prog) flush_batch();   /* the next one blends over this one's result */
+    if (sp->prog) flush_batch();   /* the next one blends over this one's result */
     return 1;
 }
 
@@ -989,11 +988,13 @@ static unsigned px_n;
 int gs_fast_pix_begin(const fast_state *s, u32 tlo, u32 thi, int bx0, int by0, int bx1, int by1)
 {
     bstate st;
+    const bstate *sp;
     int rr;
     px_on = 0;
     if (!gs_fast_on) return 0;
-    rr = resolve(s, tlo, thi, &st);
+    rr = resolve(s, tlo, thi, &sp);
     if (rr != 1) return rr == 2;
+    st = *sp;
     stale_fix(&st, bx0, by0, bx1, by1);
     if (st.prog && (prog_on == 2 || !prog_copy(st.ct, bx0, by0, bx1, by1))) return 0;   /* a line's pixels do not overlap: one copy */
     st.pts = 1;

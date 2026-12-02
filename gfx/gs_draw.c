@@ -1299,7 +1299,10 @@ static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
     gpu_prim p;
     u32 wlo[2], whi[2], tlo = 1, thi = 0;
     int nw = 0, i, r;
-    if (e->tme) {
+    static u32 tex_gen, tex_lo, tex_hi;   /* the texture's blocks depend on the state only: once per gs_state_gen */
+    extern u32 gs_state_gen;
+    if (e->tme && tex_gen == gs_state_gen && gs_state_gen) { tlo = tex_lo; thi = tex_hi; }
+    else if (e->tme) {
         u32 x0, x1, y0, y1;
         /* the texels it can reach: the region modes go beyond the texture's size (wrap()), into GS memory the GPU
          * must see as it is now (an effect in the monster battles clamps V to 896..1023 of a 256-high texture) */
@@ -1312,6 +1315,7 @@ static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
             if (llo < tlo) tlo = llo;
             if (lhi > thi) thi = lhi;
         }
+        tex_gen = gs_state_gen; tex_lo = tlo; tex_hi = thi;
     }
     if (gs_fast_on && type >= 3 && type <= 6) {   /* renderer=fast: the GPU's own pipeline when it can */
         static fast_state fs;   /* static: no 200-byte clear per primitive */
@@ -1449,6 +1453,11 @@ void gs_draw_prim(const gs_vertex *v, int n)
         static int nocache = -1;
         if (nocache < 0) nocache = getenv("DOTR_GS_STATE_CACHE") && getenv("DOTR_GS_STATE_CACHE")[0] == '0';
         if (nocache || cached_gen != gs_state_gen) { env_setup(&cached); cached_gen = gs_state_gen; }
+        if (gs_gpu_only && type >= 3 && type <= 6 && !(cached.tme && (tt_dump || tt_repl))) {
+            /* the GPU draws it (triangles, sprites: never walked on the CPU): no buffer tables needed */
+            gpu_queue_prim(&cached, v, type, type == 6 ? 2 : 3);
+            return;
+        }
         cached.fbt = gs_fbtab_get(cached.fbp, cached.fbw, cached.fpsm);
         cached.zbt = gs_fbtab_get(cached.zbp, cached.fbw, cached.zpsm);
         if (gs_gpu_only && type != 7 && !(cached.tme && (tt_dump || tt_repl))) {   /* the GPU draws it: only read */
