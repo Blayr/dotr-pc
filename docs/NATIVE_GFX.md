@@ -209,12 +209,18 @@ same input with it off and on and comparing pictures (off: bit-identical to befo
 | duel (board scenario, real duel) | 100% settled | 100% | 0.5-1.5% | one step; antialiased lines' edge pixels more (sampled on the line, not up to half a pixel off) |
 | battles 1-3 | 99% | 100% | 20-55% | one step (fog and light rounding; mean under 1 of 255) |
 
-Board, uncapped, three alternating pairs: 176 -> 195 fields/s, CPU over all threads 20.7 -> 14.8 ms a field, VU1 time
-2.9 -> 1.2 ms.
+GS memory on the GPU only gets what is still needed there: an upload stays in `gs_vram` (blocks marked in `gbehind`) and
+is sent when the GPU is to read or partly overwrite those blocks (`gs_gpu_need`); palettes are loaded on the CPU and
+sent when a draw of the old path wants one. Textures are hashed per GS memory block, again only when it was written,
+and decoded a block at a time.
 
-Next: the GPU's own copy of GS memory still gets every texture upload though only the old path reads it; vertices are
-still unpacked into VU memory first (the model files' vertex data is referenced in place and could stay on the GPU);
-then the remaining methods, screen effects, and targets that are not GS memory views at all.
+Speed, off -> on (Steam Deck, uncapped): board scenario CPU over all threads 20.7 -> 11.4 ms a field (VU1 2.9 -> 1.2,
+GS thread 6.2 -> 2.8), about 130-175 -> 248 fields/s; battle sweep 1-12,
+mean frame 12.3 -> 7.1 ms.
+
+Next: vertices are still unpacked into VU memory first (the model files' vertex data is referenced in place and could
+stay on the GPU); then the remaining methods (0x0E8, 0x580, 0x6D4), screen effects, and targets that are not GS memory
+views at all. The game thread is the slowest one now.
 
 ## Steps
 

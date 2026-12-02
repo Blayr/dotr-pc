@@ -92,6 +92,7 @@ int  nr_on(void);
 /* A texture by its content: the same key gives the texture made before. nr_tex_find: NULL when there is none yet. */
 typedef struct nr_texkey { uint64_t hash; int32_t w, h; } nr_texkey;
 nr_texture *nr_tex_find(const nr_texkey *k);
+int nr_tex_same(nr_texture *t, const nr_texkey *k);          /* 1: t is still that one (and counts as used) */
 nr_texture *nr_tex_make(const nr_texkey *k, const uint32_t *rgba);
 
 /* Queue triangles (n a multiple of 3); the same target and state go on with the batch. nr_flush draws the queue. */

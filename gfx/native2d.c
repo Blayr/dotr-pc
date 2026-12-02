@@ -52,11 +52,35 @@ static u32 expand(u32 c, int c16, u32 ta0, u32 ta1, u32 aem)
     return r | g << 8 | b << 16 | a << 24;
 }
 
-static u64 hash64(u64 h, const void *p, size_t n)   /* n a multiple of 8 */
+/* A quick hash of n bytes (a multiple of 64), eight 64-bit lanes at a time; k: where in the whole it is */
+typedef struct hasher { u64 a[8], k; } hasher;
+static void hash_start(hasher *h)
+{
+    static const u64 c[8] = { 0x9E3779B185EBCA87ull, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x85EBCA77C2B2AE63ull,
+                              0x27D4EB2F165667C5ull, 0xFF51AFD7ED558CCDull, 0xC4CEB9FE1A85EC53ull, 0x2545F4914F6CDD1Dull };
+    memcpy(h->a, c, sizeof c);
+    h->k = 0x9FB21C651E98DF25ull;
+}
+static void hash_add(hasher *h, const void *p, size_t n)
 {
     const u64 *w = (const u64 *)p;
-    for (n /= 8; n; n--, w++) { h = (h ^ *w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
-    return h;
+    u64 k = h->k;
+    for (n /= 64; n; n--, w += 8) {
+        int i;
+        for (i = 0; i < 8; i++) {
+            u64 d = w[i], x = d ^ (k + (u64)i * 0xA0761D6478BD642Full);
+            h->a[i] += (x & 0xFFFFFFFFu) * (x >> 32) + (d << 32 | d >> 32);
+        }
+        k += 0xE7037ED1A0B428DBull;
+    }
+    h->k = k;
+}
+static u64 hash_end(const hasher *h, u64 seed)
+{
+    u64 r = seed ^ h->k;
+    int i;
+    for (i = 0; i < 8; i++) { r = (r ^ h->a[i]) * 0x9E3779B97F4A7C15ull; r ^= r >> 32; }
+    return r;
 }
 
 /* The texels lo..hi a coordinate range reaches, of a texture n across: what is wrapped or clamped, as the mode does */
@@ -72,36 +96,56 @@ static void reach(float a, float b, int n, u32 mode, int mn, int mx, u32 *lo, u3
     *lo = (u32)x0; *hi = (u32)x1;
 }
 
+/* a block's content, hashed again only when it was written */
+static u64 block_hash(u32 b)
+{
+    static u64 hv[16384];
+    static u32 gen[16384];
+    if (gen[b] != gs_block_gen[b] + 1) {
+        hasher h;
+        hash_start(&h); hash_add(&h, (const u8 *)gs_vram + b * 256u, 256);
+        hv[b] = hash_end(&h, 0);
+        gen[b] = gs_block_gen[b] + 1;
+    }
+    return hv[b];
+}
+
+static void palette(const fast_state *s, u32 n, int c16, u32 *pal)
+{
+    u32 i, base = n == 256 ? 0 : (c16 ? s->csa : s->csa & 15) * 16;
+    for (i = 0; i < n; i++)
+        if (c16) pal[i] = expand(gs.clut[(base + i) & 511], 1, s->ta0, s->ta1, s->aem);
+        else { u32 e = (base + i) & 255; pal[i] = gs.clut[e] | (u32)gs.clut[e + 256] << 16; }
+}
+
 /* box: the texels the shape uses (u0 v0 u1 v1, inclusive). A texture's declared size often reaches past its picture,
  * into memory holding something else: only these must be what the GPU has. must: no old path to go back to. */
 static nr_texture *texture(const fast_state *s, u64 tex0, const u32 *box, int must)
 {
-    /* what the last descriptors gave, good while none of its blocks is written (gs_block_gen) */
-    static struct memo { u64 tex0; u32 gen, ta, back_f; int back_n, nblk, npal; u16 blk[MAXBLK]; nr_texture *t; nr_texkey k; } memo[128];
+    /* what the last descriptors gave, good while none of its blocks is written (gs_block_gen) nor its palette changed */
+    static struct memo { u64 tex0, pal; u32 gen, clut, stale, ta, back_f; int back_n, nblk; u16 blk[MAXBLK]; nr_texture *t; nr_texkey k; } memo[256];
     static u32 *pix;
     struct memo *m;
-    u32 pal[256], w = 1u << s->tw, h = 1u << s->th, x, y, n = 0;
-    u32 cbp = (u32)(tex0 >> 37) & 0x3FFF, csm = (u32)(tex0 >> 55) & 1, ta = s->ta0 | s->ta1 << 8 | s->aem << 16;
+    u32 pal[256], w = 1u << s->tw, h = 1u << s->th, x, y, n = 0, ta = s->ta0 | s->ta1 << 8 | s->aem << 16;
     int c16 = s->cpsm == PSMCT16 || s->cpsm == PSMCT16S, i, j, k16 = s->tpsm == PSMCT16 || s->tpsm == PSMCT16S;
+    u64 ph = 0, ch;
     nr_texkey k;
     nr_texture *t;
+    hasher hs;
     if (s->tpsm == PSMT8) n = 256;
     else if (s->tpsm == PSMT4) n = 16;
     else if (s->tpsm != PSMCT32 && !k16) { why = W_TEXFMT; return NULL; }
-    if ((n && csm) || w > 1024 || h > 1024) { why = W_TEXFMT; return NULL; }
+    if (w > 1024 || h > 1024) { why = W_TEXFMT; return NULL; }
     tex0 &= ~(7ull << 61);                                   /* CLD: how the palette is loaded, not what it is */
-    m = &memo[(tex0 * 0x9E3779B97F4A7C15ull) >> 57];
-    if (m->tex0 != tex0 || !m->nblk) {                       /* a new one here: the blocks it and its palette are in */
-        m->tex0 = tex0; m->t = NULL; m->back_n = 0;
-        m->nblk = gs_rect_blocklist(s->tpsm, s->tbp, s->tbw, 0, 0, w - 1, h - 1, 0, m->blk, MAXBLK - 8);
+    m = &memo[(tex0 * 0x9E3779B97F4A7C15ull) >> 56];
+    if (m->tex0 != tex0 || !m->nblk) {                       /* a new one here: the blocks it is in */
+        m->tex0 = tex0; m->t = NULL; m->back_n = 0; m->stale = m->clut = 0;
+        m->nblk = gs_rect_blocklist(s->tpsm, s->tbp, s->tbw, 0, 0, w - 1, h - 1, 0, m->blk, MAXBLK);
         if (m->nblk <= 0) { m->nblk = 0; why = W_TEXFMT; return NULL; }
-        m->npal = n ? gs_rect_blocklist(c16 ? s->cpsm : PSMCT32, cbp, 1, 0, 0, n == 256 ? 15 : 7, n == 256 ? 15 : 1, 0, m->blk + m->nblk, 8) : 0;
-        m->nblk += m->npal;
     }
-    {
+    if (!n || m->stale != gs_gpu_stale_gen()) {
         static u16 used[MAXBLK];
-        int nu = gs_rect_blocklist(s->tpsm, s->tbp, s->tbw, box[0], box[1], box[2], box[3], 0, used, MAXBLK), old, npal;
-        u16 *pb;
+        int nu = gs_rect_blocklist(s->tpsm, s->tbp, s->tbw, box[0], box[1], box[2], box[3], 0, used, MAXBLK), old;
         if (nu <= 0) { why = W_TEXMEM; return NULL; }
         /* Paletted: never drawn by the GPU, so what it drew about there since the upload is beside it (a sheet of
          * pieces uploaded one by one, a declared size larger than the picture): unless nothing of it was uploaded. */
@@ -116,42 +160,51 @@ static nr_texture *texture(const fast_state *s, u64 tex0, const u32 *box, int mu
                 gs_gpu_sync_cpu(lo, hi);
                 n_back++;
             }
-        }
-        if (n) {                                             /* the palette: all of it */
-            pb = m->blk + (m->nblk - m->npal); npal = m->npal;
-            if (gs_gpu_cpu_behind(pb, npal, n == 16 ? 1 : 15, 0)) {
-                for (i = 0; i < npal; i++) gs_gpu_sync_cpu(pb[i], pb[i]);
-                n_back++;
-            }
+        } else if (!old) m->stale = gs_gpu_stale_gen();
+    }
+    if (n) {                                                 /* the palette, as the CLUT has it */
+        if (m->clut == gs_clut_gen && m->ta == ta) ph = m->pal;
+        else {
+            palette(s, n, c16, pal);
+            hash_start(&hs); hash_add(&hs, pal, n * 4); ph = hash_end(&hs, n);
         }
     }
-    if (m->t && m->ta == ta) {
+    if (m->t && m->ta == ta && m->pal == ph) {
         if (m->gen != gs_write_gen) {
             for (i = 0; i < m->nblk && (s32)(gs_block_gen[m->blk[i]] - m->gen) <= 0; i++) ;
             if (i == m->nblk) m->gen = gs_write_gen;
         }
-        if (m->gen == gs_write_gen && nr_tex_find(&m->k) == m->t) return m->t;
+        if (m->gen == gs_write_gen && nr_tex_same(m->t, &m->k)) { m->clut = gs_clut_gen; return m->t; }
     }
-    for (i = 0; i < (int)n; i++) {
-        j = n == 256 ? (i & 0xE7) | ((i & 8) << 1) | ((i & 16) >> 1) : i;
-        x = n == 256 ? (u32)j & 15 : (u32)i & 7; y = n == 256 ? (u32)j >> 4 : (u32)i >> 3;
-        pal[i] = expand(gs_read_pixel(c16 ? s->cpsm : PSMCT32, cbp, 1, x, y), c16, s->ta0, s->ta1, s->aem);
-    }
-    k.hash = 0xCBF29CE484222325ull ^ (tex0 & 0x3FFFFFFFFull) ^ ((u64)ta << 40);
-    j = m->nblk - m->npal;
-    for (i = 0; i < j; i++) k.hash = hash64(k.hash, (const u8 *)gs_vram + m->blk[i] * 256u, 256);
-    if (n) k.hash = hash64(k.hash, pal, n * 4);
+    ch = 0;
+    for (i = 0; i < m->nblk; i++) { ch = (ch ^ block_hash(m->blk[i])) * 0x9E3779B97F4A7C15ull; ch ^= ch >> 29; }
+    k.hash = ch ^ ((ph ^ (tex0 & 0xFFFFC000ull) ^ ((u64)(k16 ? ta : 0) << 40)) * 0xC2B2AE3D27D4EB4Full);   /* (wherever it is: without its address) */
     k.w = (int)w; k.h = (int)h;
     if (!(t = nr_tex_find(&k))) {
         if (!pix && !(pix = (u32 *)malloc(1024 * 1024 * 4))) { why = W_OTHER; return NULL; }
-        for (y = 0; y < h; y++)
-            for (x = 0; x < w; x++) {
-                u32 c = gs_read_pixel(s->tpsm, s->tbp, s->tbw, x, y);
-                pix[y * w + x] = n ? pal[c] : expand(c, k16, s->ta0, s->ta1, s->aem);
-            }
+        if (n && m->clut == gs_clut_gen && m->ta == ta)      /* (pal was not needed until now) */
+            palette(s, n, c16, pal);
+        {   /* block by block, in gs_rect_blocklist's order */
+            u32 bw, bh, bx, by;
+            const u32 *off = gs_block_layout(s->tpsm, &bw, &bh);
+            const u16 *blk = m->blk;
+            for (by = 0; by < h; by += bh)
+                for (bx = 0; bx < w; bx += bw) {
+                    const u8 *b = (const u8 *)gs_vram + *blk++ * 256u;
+                    u32 mw = w - bx < bw ? w - bx : bw, mh = h - by < bh ? h - by : bh;
+                    for (y = 0; y < mh; y++) {
+                        const u32 *o = off + y * bw;
+                        u32 *d = pix + (by + y) * w + bx;
+                        if (s->tpsm == PSMT8) for (x = 0; x < mw; x++) d[x] = pal[b[o[x]]];
+                        else if (s->tpsm == PSMT4) for (x = 0; x < mw; x++) d[x] = pal[(b[o[x] >> 1] >> ((o[x] & 1) * 4)) & 15];
+                        else if (k16) for (x = 0; x < mw; x++) d[x] = expand(((const u16 *)b)[o[x]], 1, s->ta0, s->ta1, s->aem);
+                        else for (x = 0; x < mw; x++) d[x] = ((const u32 *)b)[o[x]];
+                    }
+                }
+        }
         if (!(t = nr_tex_make(&k, pix))) { why = W_OTHER; return NULL; }
     }
-    m->gen = gs_write_gen; m->ta = ta; m->t = t; m->k = k;
+    m->gen = gs_write_gen; m->clut = gs_clut_gen; m->pal = ph; m->ta = ta; m->t = t; m->k = k;
     return t;
 }
 
@@ -370,7 +423,7 @@ static void note_old(void)
     static u64 seen[256];
     static int n;
     const gs_ctx *c = &gs.ctx[(gs.prim >> 9) & 1];
-    u64 k = hash64(0, &c->test, 8) ^ hash64(1, &c->alpha, 8) ^ ((gs.prim & 0x7FF) << 32) ^ (c->tex0 & 0x7FF00003FFFull) ^ (u64)why << 60;
+    u64 k = (c->test * 0x9E3779B97F4A7C15ull) ^ (c->alpha * 0xC2B2AE3D27D4EB4Full) ^ ((gs.prim & 0x7FF) << 32) ^ (c->tex0 & 0x7FF00003FFFull) ^ (u64)why << 60;
     int i;
     for (i = 0; i < n; i++) if (seen[i] == k) return;
     if (n == 256) return;
@@ -431,10 +484,10 @@ void gs_native_field(void)
     if (every <= 0 || ++n % every || !gs_native_on()) return;
     b[0] = 0;
     for (i = 0; i < W_N; i++) if (n_old[i]) o += snprintf(b + o, sizeof b - (size_t)o, ", %llu %s", n_old[i], w_name[i]);
-    hw_log(2, "native: %llu shapes in %llu draws (%llu triangles), textures %llu made / %llu found, %u read back; to the old path: %s",
-           n_native, nr_stats.draws, nr_stats.tris, nr_stats.tex_made, nr_stats.tex_found, n_back, o ? b + 2 : "none");
+    hw_log(2, "native: %llu shapes in %llu draws (%llu triangles), textures %llu made / %llu found, %u read back, %llu KB sent late; to the old path: %s",
+           n_native, nr_stats.draws, nr_stats.tris, nr_stats.tex_made, nr_stats.tex_found, n_back, gs_gpu_late_blocks / 4, o ? b + 2 : "none");
     if (n_model | n_model_not)
         hw_log(2, "native: %llu models (%llu triangles), %llu not drawn", n_model, nr_stats.model_tris, n_model_not);
     n_model = n_model_not = 0;
-    n_native = 0; n_back = 0; memset(n_old, 0, sizeof n_old); memset(&nr_stats, 0, sizeof nr_stats);
+    n_native = 0; n_back = 0; gs_gpu_late_blocks = 0; memset(n_old, 0, sizeof n_old); memset(&nr_stats, 0, sizeof nr_stats);
 }

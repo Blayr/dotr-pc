@@ -52,6 +52,14 @@ nr_texture *nr_tex_find(const nr_texkey *k)
     return NULL;
 }
 
+int nr_tex_same(nr_texture *t, const nr_texkey *k)
+{
+    if (!t->used || t->key.hash != k->hash || t->key.w != k->w || t->key.h != k->h) return 0;
+    t->lru = ++clock_;
+    nr_stats.tex_found++;
+    return 1;
+}
+
 nr_texture *nr_tex_make(const nr_texkey *k, const uint32_t *rgba)
 {
     nr_texture *t = NULL;

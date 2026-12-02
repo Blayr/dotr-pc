@@ -17,6 +17,12 @@ void gs_gpu_read_mem(u32 *dst);   /* all of GS memory back to the CPU (checks, c
 int  gs_gpu_read_mem_timeout(u32 *dst, unsigned ms);   /* the same, giving up after ms (crash reports): 1 = read */
 int  gs_gpu_cpu_behind(const u16 *blk, int n, int parts, int touched);   /* blocks gs_vram lacks the GPU's drawing of */
 void gs_gpu_cpu_touch(u32 b);
+u32  gs_gpu_stale_gen(void);                      /* changes when blocks are marked as the GPU's */
+void gs_gpu_need(u32 lo, u32 hi);                 /* the GPU is to read or write blocks lo..hi: late uploads there now */
+int  gs_gpu_upload_begin(u32 lo, u32 hi, const u16 *blk, int n, const u16 *q, int nq);
+void gs_gpu_upload_later(u32 lo, u32 hi, const u16 *blk, int n);
+void gs_gpu_clut_later(void);
+extern unsigned long long gs_gpu_late_blocks;
 void gs_gpu_cpu_has(u32 b, int q);                /* ... has it for quarter q of block b from now on (an upload covered it) */
 int  gs_native_on(void);                          /* native2d.c: DOTR_NATIVE=1 */
 void gs_gpu_sync_cpu(u32 lo, u32 hi);   /* renderer=gpu: blocks lo..hi of gs_vram brought up to the GPU's */

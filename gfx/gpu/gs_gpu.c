@@ -342,13 +342,45 @@ fail:
     return 0;
 }
 
+unsigned long long gs_gpu_late_blocks;   /* blocks sent late (DOTR_NATIVE_STATS) */
+
 /* blocks the GPU wrote that gs_vram does not have yet (gs_gpu_sync_cpu); a bit for each quarter (64 bytes: a row of
  * the format's columns), as uploads of 16-colour palettes fill one, and CTOUCH when an upload wrote some of it since */
 #define CTOUCH 16
 static u8 cstale[16384];
 
+/* The other way round (native2d.c on: little reads GS memory on the GPU then): blocks uploads filled in gs_vram only
+ * (gs_gpu_upload_later), sent when the GPU is to read them or write part of them (gs_gpu_need). Such a block is whole in
+ * gs_vram: its cstale quarters are clear. */
+static u8 gbehind[16384];
+static u32 gb_lo = 16384, gb_hi;      /* all of them are within */
+
+void gs_gpu_need(u32 lo, u32 hi)
+{
+    u32 b, e;
+    if (lo < gb_lo) lo = gb_lo;
+    if (hi > gb_hi) hi = gb_hi;
+    if (!gs_gpu_on || lo > hi) return;
+    for (b = lo; b <= hi; b = e + 1) {
+        D3D11_BOX box;
+        const u8 *d = (const u8 *)memchr(gbehind + b, 1, hi - b + 1);
+        if (!d) break;
+        b = (u32)(d - gbehind);
+        for (e = b; e + 1 <= hi && gbehind[e + 1]; e++) ;
+        box.left = b * 256; box.right = (e + 1) * 256; box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
+        ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)mem, 0, &box, (const u8 *)gs_vram + b * 256, 0, 0);
+        memset(gbehind + b, 0, e - b + 1);
+        gs_gpu_late_blocks += e - b + 1;
+    }
+    if (lo <= gb_lo && hi >= gb_hi) { gb_lo = 16384; gb_hi = 0; }
+}
+
+static u32 stale_gen = 1;             /* changes when blocks are marked stale */
+u32 gs_gpu_stale_gen(void) { return stale_gen; }
+
 static void mark_stale(u32 lo, u32 hi)
 {
+    stale_gen++;
     if (hi > 16383) hi = 16383;
     if (lo <= hi) memset(cstale + lo, 15, hi - lo + 1);
 }
@@ -356,6 +388,8 @@ static void mark_stale(u32 lo, u32 hi)
 void gs_gpu_load_mem(void)
 {
     if (!gs_gpu_on || !gs_vram) return;
+    memset(gbehind, 0, sizeof gbehind); gb_lo = 16384; gb_hi = 0;
+    stale_gen++;
     gs_fast_mem_reset();   /* the fast renderer's targets and textures were of the memory replaced now */
     gs_gpu_flush();
     ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)mem, 0, NULL, gs_vram, 0, 0);
@@ -379,6 +413,7 @@ static void tmem_sync(u32 lo, u32 hi)
 {
     u32 b = lo;
     if (hi > 16383) hi = 16383;
+    gs_gpu_need(lo, hi);
     while (b <= hi) {
         u32 e;
         D3D11_BOX box;
@@ -460,8 +495,58 @@ static void clut_touch(u32 lo, u32 hi)
     if (clut_prev.valid && !(hi < clut_prev.lo || lo > clut_prev.hi)) clut_prev.valid = 0;
 }
 
-u32 gs_gpu_clut_slot(void) { return clut_cur; }
-u32 gs_gpu_clut_serial(void) { return clut_serial; }
+/* native2d.c on: the CLUT is loaded on the CPU (gs.c clut_load) and sent when a draw of the old path is to use it */
+static int clut_late;
+static u16 clut_sent[512];
+static int clut_sent_ok;
+void gs_gpu_clut_later(void) { clut_late = 1; }
+
+static void clut_now(void)
+{
+    D3D11_BOX box;
+    if (!clut_late || !gs_gpu_on) return;
+    clut_late = 0;
+    if (clut_sent_ok && !memcmp(clut_sent, gs.clut, sizeof clut_sent)) return;
+    memcpy(clut_sent, gs.clut, sizeof clut_sent);
+    clut_sent_ok = 1;
+    if (clut_used >= CLUT_SLOTS - 1) gs_gpu_flush();
+    box.left = clut_next * 1024; box.right = box.left + 1024; box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)clut_buf, 0, &box, clut_sent, 0, 0);
+    clut_cur = clut_next;
+    clut_serial++;
+    clut_next = (clut_next + 1) % CLUT_SLOTS;
+    clut_used++;
+}
+
+u32 gs_gpu_clut_slot(void) { clut_now(); return clut_cur; }
+u32 gs_gpu_clut_serial(void) { clut_now(); return clut_serial; }
+
+/* An upload that stays in gs_vram for now: before gs_vram is written, the old users of blocks lo..hi are dealt with as
+ * gs_gpu_upload would (begin); 1 when each block will be whole there after it (blk: all it touches, q: the quarters it
+ * fills), so that it can be sent later (gs_gpu_upload_later, once written) */
+int gs_gpu_upload_begin(u32 lo, u32 hi, const u16 *blk, int n, const u16 *q, int nq)
+{
+    static u8 cov[16384];
+    int i, ok = 1;
+    gs_gpu_flush();
+    gs_fast_writer = "upload";
+    gs_fast_mem_write(lo, hi);
+    for (i = 0; i < nq; i++) cov[q[i] >> 2] |= (u8)(1 << (q[i] & 3));
+    for (i = 0; i < n && ok; i++) if ((cstale[blk[i]] & 15) & ~cov[blk[i]]) ok = 0;
+    for (i = 0; i < nq; i++) cov[q[i] >> 2] = 0;
+    return ok;
+}
+
+void gs_gpu_upload_later(u32 lo, u32 hi, const u16 *blk, int n)
+{
+    mark_dirty(lo, hi);
+    while (n-- > 0) {
+        u32 b = blk[n];
+        gbehind[b] = 1;
+        if (b < gb_lo) gb_lo = b;
+        if (b > gb_hi) gb_hi = b;
+    }
+}
 
 /* The raster-ordered writes keep primitives in order per screen pixel only. One batch therefore holds one frame/z
  * layout per memory area: a primitive that writes blocks the batch writes through another layout (base, width,
@@ -489,6 +574,7 @@ void gs_gpu_add_prim(const gpu_prim *p, u32 tex_lo, u32 tex_hi, const u32 *wlo, 
         gs_fast_writer = "exact-path primitive";
         for (i = 0; i < nw; i++) gs_fast_mem_write(wlo[i], whi[i]);
     }
+    for (i = 0; i < nw; i++) gs_gpu_need(wlo[i], whi[i]);
     if (st_on == 2) {
         unsigned long long ar = (unsigned long long)(p->x1 > p->x0 ? p->x1 - p->x0 : 0) * (p->y1 > p->y0 ? p->y1 - p->y0 : 0);
         u32 tk = p->fbp | (p->fbw << 14) | ((u32)p->kind << 20) | ((u32)p->fpsm << 22);
@@ -536,6 +622,7 @@ int gs_gpu_read_mem_timeout(u32 *dst, unsigned ms)
     DWORD t0 = GetTickCount();
     if (!gs_gpu_on) return 0;
     gs_fast_mem_read(0, 16383);
+    gs_gpu_need(0, 16383);
     gs_gpu_flush();
     ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)mem_stage, 0, 0, 0, 0, (ID3D11Resource *)mem, 0, &box);
     qd.Query = D3D11_QUERY_EVENT; qd.MiscFlags = 0;
@@ -685,6 +772,7 @@ void gs_gpu_read_mem(u32 *dst)
 {
     if (!gs_gpu_on) return;
     gs_fast_mem_read(0, 16383);
+    gs_gpu_need(0, 16383);
     gs_gpu_flush();
     read_back(mem, mem_stage, dst, GS_MEM_BYTES);
     if (dst == gs_vram) memset(cstale, 0, sizeof cstale);
@@ -722,6 +810,7 @@ void gs_gpu_upload(u32 dbp, u32 dbw, u32 dpsm, u32 dsax, u32 dsay, u32 rrw, u32 
             gs_rect_blocks(dpsm, dbp, dbw, dsax, dsay + r0, dsax + rrw - 1, dsay + r1, &lo, &hi);
         gs_fast_writer = "upload";
         gs_fast_mem_write(lo, hi);
+        gs_gpu_need(lo, hi);
         mark_dirty(lo, hi);
     }
     if (count > VALS_RING) {   /* more than the ring: in pieces */
@@ -780,13 +869,14 @@ void gs_gpu_copy(u32 sbp, u32 sbw, u32 spsm, u32 ssax, u32 ssay, u32 dbp, u32 db
     gs_fast_mem_read(slo, shi);
     gs_fast_writer = "local copy";
     gs_fast_mem_write(dlo, dhi);
+    gs_gpu_need(slo, shi); gs_gpu_need(dlo, dhi);
     mark_dirty(dlo, dhi);
     {
         static u16 blk[16384];
         int nb = dsax + rrw > 2048 || dsay + rrh > 2048 ? 0 :
                  gs_rect_blocklist(dpsm, dbp, dbw, dsax, dsay, dsax + rrw - 1, dsay + rrh - 1, 0, blk, 16384);
         if (nb <= 0) mark_stale(dlo, dhi);
-        else while (nb--) cstale[blk[nb]] = 15;
+        else { stale_gen++; while (nb--) cstale[blk[nb]] = 15; }
     }
     memset(&k, 0, sizeof k);
     k.sbp = sbp; k.sbw = sbw; k.spsm = spsm; k.ssax = ssax; k.ssay = ssay; k.dbp = dbp; k.dbw = dbw; k.dpsm = dpsm;
@@ -808,7 +898,7 @@ void gs_gpu_copy(u32 sbp, u32 sbw, u32 spsm, u32 ssax, u32 ssay, u32 dbp, u32 db
 static void fast_sync_display(void)
 {
     int i;
-    if (!gs_fast_on) return;
+    if (!gs_fast_on) return;   /* (gs_gpu_upload_later is the native renderer's, which needs the fast one) */
     for (i = 0; i < 2; i++) {
         u64 fb = gs.dispfb[i], d = gs.display[i];
         u32 fbp = BITS(fb, 0, 9) * 32, fbw = BITS(fb, 9, 6), psm = BITS(fb, 15, 5), dbx = BITS(fb, 32, 11), dby = BITS(fb, 43, 11);
@@ -820,6 +910,7 @@ static void fast_sync_display(void)
         if (dby + h > 2048) h = 2048 - dby;
         gs_rect_blocks(psm, fbp, fbw, dbx, dby, dbx + w - 1, dby + h - 1, &lo, &hi);
         gs_fast_mem_read(lo, hi);
+        gs_gpu_need(lo, hi);
     }
 }
 
@@ -956,7 +1047,7 @@ void gs_gpu_note_mem_write(u32 lo, u32 hi, const u16 *blk, int n)
 {
     mark_dirty(lo, hi);
     if (n <= 0) mark_stale(lo, hi);
-    else while (n--) cstale[blk[n]] = 15;
+    else { stale_gen++; while (n--) cstale[blk[n]] = 15; }
 }
 
 /* DOTR_GPU_STATS=2: GPU timestamps around the fast renderer's work too (kind 0 draws, 3 copies); -1 when off */

@@ -169,6 +169,67 @@ int gs_rect_blocklist(u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 x1, u32 y1, i
     return n;
 }
 
+const u32 *gs_block_layout(u32 psm, u32 *w, u32 *h)
+{
+    const block_layout *l = layout_of(psm);
+    *w = l->bw; *h = l->bh;
+    return l->off;
+}
+
+void gs_mark_blocks(const u16 *blk, int n)
+{
+    u32 lo = 16383, hi = 0;
+    int i;
+    gs_write_gen++;
+    for (i = 0; i < n; i++) {
+        gs_block_gen[blk[i]] = gs_write_gen;
+        if (blk[i] < lo) lo = blk[i];
+        if (blk[i] > hi) hi = blk[i];
+    }
+    if (n <= 0 || hi < tc_lo || lo > tc_hi) return;
+    gs_mark_written(lo, hi);      /* (the CPU renderers' decoded textures) */
+}
+
+int gs_store_rect(u32 psm, const u16 *blk, u32 x0, u32 y0, u32 w, u32 h, const u32 *src)
+{
+    const block_layout *l;
+    u32 bx0, by0, bx1, by1, bx, by, n = 0;
+    if (psm != PSMCT32 && psm != PSMCT16 && psm != PSMCT16S && psm != PSMT8 && psm != PSMT4) return 0;
+    if (psm == PSMT4 && (w & 1)) return 0;
+    l = layout_of(psm);
+    bx0 = x0 / l->bw; by0 = y0 / l->bh; bx1 = (x0 + w - 1) / l->bw; by1 = (y0 + h - 1) / l->bh;
+    for (by = by0; by <= by1; by++)
+        for (bx = bx0; bx <= bx1; bx++) {
+            u8 *b = (u8 *)gs_vram + blk[n++] * 256u;
+            u32 px = bx * l->bw, py = by * l->bh;
+            u32 xa = px < x0 ? x0 - px : 0, xb = px + l->bw > x0 + w ? x0 + w - px : l->bw;
+            u32 ya = py < y0 ? y0 - py : 0, yb = py + l->bh > y0 + h ? y0 + h - py : l->bh, x, y;
+            for (y = ya; y < yb; y++) {
+                u32 i = (py + y - y0) * w + (px + xa - x0);
+                const u32 *off = l->off + y * l->bw;
+                switch (psm) {
+                case PSMCT32:
+                    for (x = xa; x < xb; x++, i++) ((u32 *)b)[off[x]] = src[i];
+                    break;
+                case PSMT8:
+                    for (x = xa; x < xb; x++, i++) b[off[x]] = ((const u8 *)src)[i];
+                    break;
+                case PSMT4:
+                    for (x = xa; x < xb; x++, i++) {
+                        u32 o = off[x], v = (((const u8 *)src)[i >> 1] >> ((i & 1) * 4)) & 15;
+                        b[o >> 1] = (u8)(o & 1 ? (b[o >> 1] & 0x0F) | v << 4 : (b[o >> 1] & 0xF0) | v);
+                    }
+                    break;
+                default:
+                    for (x = xa; x < xb; x++, i++) ((u16 *)b)[off[x]] = ((const u16 *)src)[i];
+                    break;
+                }
+            }
+        }
+    gs_mark_blocks(blk, (int)n);
+    return 1;
+}
+
 /* raw value of the unit at address a (the read side of gs_read_pixel, without the address math) */
 static __forceinline u32 unit_read(u32 psm, u32 a)
 {

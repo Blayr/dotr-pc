@@ -18,6 +18,12 @@ void gs_rect_blocks(u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 x1, u32 y1, u32
 /* The blocks (256 bytes each) a rectangle of a buffer really uses, at most max of them into out: how many, or -1 when
  * there are more or it wraps. quarters: instead the quarters of blocks (64 bytes, block * 4 + 0-3) it fills completely. */
 int gs_rect_blocklist(u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 x1, u32 y1, int quarters, u16 *out, int max);
+/* How a format lays a block's pixels out: its size, and for (x, y) at y * w + x the unit (word, halfword, byte, nibble). */
+const u32 *gs_block_layout(u32 psm, u32 *w, u32 *h);
+/* A whole image of that rectangle, as the GIF sends it, into gs_vram; blk: gs_rect_blocklist's of it. 0: not a format
+ * this does (nothing done). Tells the caches which blocks changed. */
+int gs_store_rect(u32 psm, const u16 *blk, u32 x0, u32 y0, u32 w, u32 h, const u32 *src);
+void gs_mark_blocks(const u16 *blk, int n);   /* as gs_mark_written, for those */
 extern u32 gs_block_gen[16384];   /* gs_write_gen when the block was last marked written */
 extern u32 gs_clut_gen;
 extern u32 gs_write_gen;   /* bumped on every change of GS memory the cache is told about */

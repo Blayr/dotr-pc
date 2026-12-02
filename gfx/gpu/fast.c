@@ -235,6 +235,7 @@ static void target_store(ftarget *t)
     int nblk;
     if (!t->dirty) return;
     if (t->rx1 <= t->rx0 || t->ry1 <= t->ry0) { t->dirty = 0; return; }   /* nothing inside it was drawn */
+    gs_gpu_need(t->dlo, t->dhi);
     flush_batch();
     unbind_all();
     conv_constants(t->bp, t->bw, t->psm, t->rx1, t->ry1, zmax_of(t->psm), zscale_of(t->psm), t->rx0, t->ry0);
@@ -272,6 +273,7 @@ static void target_store(ftarget *t)
 static void target_load(ftarget *t)
 {
     gs_gpu_flush();   /* the exact path's queued drawing lands first */
+    gs_gpu_need(t->lo, t->hi);
     unbind_all();
     conv_constants(t->bp, t->bw, t->psm, t->w, t->h, zmax_of(t->psm), zscale_of(t->psm), 0, 0);
     if (!t->depth) {
@@ -475,6 +477,7 @@ static ftex *texture_get(const fast_state *s, u32 tlo, u32 thi)
         struct { u32 bp, bw, psm, w, h, zmax, cpsm, csa, clut_slot, ta0, ta1, aem; float zscale, p0, p1, p2; } k;
         D3D11_MAPPED_SUBRESOURCE m;
         flush_batch();
+        gs_gpu_need(tlo, thi);
         unbind_all();
         memset(&k, 0, sizeof k);
         k.bp = s->tbp; k.bw = s->tbw; k.psm = s->tpsm; k.w = (u32)w; k.h = (u32)h; k.cpsm = cpsm; k.csa = csa;
@@ -1224,7 +1227,6 @@ void gs_fast_mem_write(u32 lo, u32 hi)
 {
     int i;
     if (!gs_fast_on) return;
-    nr_flush();
     why = "something writes GS memory";
     fast_epoch++;
     if (TRACE_ON)
@@ -1241,6 +1243,7 @@ void gs_fast_mem_write(u32 lo, u32 hi)
             t->stale = 1;
             continue;
         }
+        nr_flush();
         target_store(t);
         t->valid = 0;
     }
