@@ -1,7 +1,8 @@
 /* vu1hle.h - the game's VU1 draw methods done in plain C instead of running the microprogram (included by vu1.c).
  *
  * The game has one VU1 program: a dispatcher at micro address 0 jumps to the draw method in VU memory word 0
- * (RhVu1Mac_ChangeDrawMethod). docs/NATIVE_GFX.md reads the methods; this file does method 0x030 (transform,
+ * (RhVu1Mac_ChangeDrawMethod). docs/NATIVE_GFX.md reads the methods; this file does 0x030, 0x1A4 and the battles'
+ * lit 0x274 (see each function); for method 0x030 (transform,
  * directional light colour over an ambient, fog, perspective texture coordinates) with the same arithmetic as the
  * VU (round toward zero, flush to zero: the run's SSE mode, the same operations in the same order), so its output is
  * bit-identical to the interpreter's. Anything outside what it handles (the skinned loop, batches of fewer than two
@@ -89,6 +90,17 @@ static __forceinline __m128 h_xform3(__m128 a, __m128 b, __m128 c, __m128 v, int
     *bad |= h_big(r) & 7;
     p = _mm_mul_ps(b, h_bc(v, 1)); *bad |= h_big(p) & 7; r = _mm_add_ps(r, p); *bad |= h_big(r) & 7;
     p = _mm_mul_ps(c, h_bc(v, 2)); *bad |= h_big(p) & 7; r = _mm_add_ps(r, p); *bad |= h_big(r) & 7;
+    return r;
+}
+
+/* M * v with v's own w (MULAx MADDAy MADDAz MADDw vf, vfw): the height fog's matrix on p3 */
+static __forceinline __m128 h_xform4w(__m128 a, __m128 b, __m128 c, __m128 d, __m128 v, int *bad)
+{
+    __m128 r = _mm_mul_ps(a, h_bc(v, 0)), p;
+    *bad |= h_big(r) & 2;
+    p = _mm_mul_ps(b, h_bc(v, 1)); *bad |= h_big(p) & 2; r = _mm_add_ps(r, p); *bad |= h_big(r) & 2;
+    p = _mm_mul_ps(c, h_bc(v, 2)); *bad |= h_big(p) & 2; r = _mm_add_ps(r, p); *bad |= h_big(r) & 2;
+    p = _mm_mul_ps(d, h_bc(v, 3)); *bad |= h_big(p) & 2; r = _mm_add_ps(r, p); *bad |= h_big(r) & 2;
     return r;
 }
 
@@ -386,10 +398,14 @@ static int hle_m030(void)
  * front of mem82.z) marks that vertex and the next two with ADC (0x8000 in the F word, sign-extended as MFIR does),
  * so the strip's triangles through it are not drawn. p2 (w: p3.w) and the ST (float s t, the raw z, the next vertex's
  * address) are written back over the input, for a second pass. The skinned loop and second passes: interpreter. */
-static int hle_m1a4(void)
+/* lit: method 0x274, 0x1A4 with lighting's height fog: h = Mh (86-89) * p3 (with p3.w), height fog
+ * min(c83.y - h.y * c83.x, 0) added to the depth fog after its clamp to vf06.w, then at least 0; vf16-19 end as
+ * the clip matrix (68-71, loaded with every vertex), vf31.xy = c83.xy, and the clipper's vi11 = 1 */
+static int hle_m1a4(int lit)
 {
     const __m128 one = _mm_set1_ps(1.0f), zero = _mm_setzero_ps();
-    __m128 amb, dif, cmax, c82, l0, l1, l2, m24, m25, m26, m27, n28, n29, n30, m16, m17, m18, m19;
+    __m128 amb, dif, cmax, c82, c83v, l0, l1, l2, m24, m25, m26, m27, n28, n29, n30, m16, m17, m18, m19;
+    __m128 mh0 = h_ld(86), mh1 = h_ld(87), mh2 = h_ld(88), mh3 = h_ld(89);
     float fogk, fogc, fogmax;
     u32 in = vif1.top & 0x3FF, out = (in + 0xE0) & 0x3FF, kick = out, rgba_w, carried = 0, w90, clipreg = clip_latest, tag_y = 0;
     /* what the loop's first cull test of a batch sees (it tests "the vertex before", see below): vf31 (z: p2.z - c82.z,
@@ -403,6 +419,9 @@ static int hle_m1a4(void)
     memcpy(&w90, vu1.mem + 90 * 16, 4);   /* not 0: the clipper (0x35C) runs after the batches */
     {
         __m128 c83 = h_ld(83);
+        c83v = c83;
+        if (lit && ((h_odd(mh0) | h_odd(mh1) | h_odd(mh2) | h_odd(mh3)) & 15)) DECLINE(2);
+        if (lit && (h_odd(c83) & 3)) DECLINE(2);
         amb = h_ld(60); dif = h_ld(61); cmax = h_ld(62); c82 = h_ld(82);
         if ((h_odd(amb) | h_odd(cmax)) & 7) DECLINE(2);
         if ((h_odd(dif) | h_odd(c82)) & 15) DECLINE(2);
@@ -418,6 +437,10 @@ static int hle_m1a4(void)
     m27 = _mm_loadu_ps(vu1.vf[27].f); n28 = _mm_loadu_ps(vu1.vf[28].f); n29 = _mm_loadu_ps(vu1.vf[29].f);
     n30 = _mm_loadu_ps(vu1.vf[30].f); m16 = _mm_loadu_ps(vu1.vf[16].f); m17 = _mm_loadu_ps(vu1.vf[17].f);
     m18 = _mm_loadu_ps(vu1.vf[18].f); m19 = _mm_loadu_ps(vu1.vf[19].f);
+    if (lit) {   /* 0x274 loads the clip matrix from memory with every vertex */
+        m16 = h_ld(68); m17 = h_ld(69); m18 = h_ld(70); m19 = h_ld(71);
+        if ((h_odd(m16) | h_odd(m17) | h_odd(m18) | h_odd(m19)) & 15) DECLINE(2);
+    }
     for (;;) {
         const u16 *h = (const u16 *)(vu1.mem + in * 16);
         u16 x = h[0], mat = h[6];
@@ -478,8 +501,19 @@ static int hle_m1a4(void)
                 float acc = fogc * 1.0f, pr = fogk * _mm_cvtss_f32(h_bc(p2, 2));
                 f = _mm_sub_ss(_mm_set_ss(acc), _mm_set_ss(pr));
                 bad |= h_big(_mm_set_ss(pr)) & 1; bad |= h_big(f) & 1;
-                f = h_max(f, zero);
-                f = h_min(f, _mm_set_ss(fogmax));
+                if (!lit) {
+                    f = h_max(f, zero);
+                    f = h_min(f, _mm_set_ss(fogmax));
+                } else {   /* min(fog, vf06.w) + min(height fog, 0), at least 0 */
+                    __m128 hv = h_xform4w(mh0, mh1, mh2, mh3, p3, &bad);
+                    __m128 hf = _mm_sub_ss(_mm_set_ss(_mm_cvtss_f32(h_bc(c83v, 1)) * 1.0f),
+                                           _mm_mul_ss(h_bc(hv, 1), _mm_set_ss(_mm_cvtss_f32(c83v))));
+                    bad |= h_big(_mm_mul_ss(h_bc(hv, 1), _mm_set_ss(_mm_cvtss_f32(c83v)))) & 1; bad |= h_big(hf) & 1;
+                    hf = h_min(hf, zero);
+                    f = h_min(f, _mm_set_ss(fogmax));
+                    f = _mm_add_ss(f, hf); bad |= h_big(f) & 1;
+                    f = h_max(f, zero);
+                }
                 fog = _mm_cvtss_f32(f);
             }
             xyz = _mm_mul_ps(_mm_mul_ps(p3, one), q); bad |= h_big(xyz) & 7;
@@ -538,6 +572,7 @@ static int hle_m1a4(void)
         for (i = 0; i < hle_nw; i++) memcpy(vu1.mem + hle_waddr[i] * 16, hle_wval[i].u, 16);
     }
     memcpy(vu1.mem + 81 * 16 + 4, &tag_y, 4);
+    if (lit) { memcpy(&v31.u[0], vu1.mem + 83 * 16, 8); m16 = h_ld(68); m17 = h_ld(69); m18 = h_ld(70); m19 = h_ld(71); carried = 1; }
     vu1.vf[31] = v31;
     vu1.vi[2] = vi02;
     if (carried) {
@@ -552,7 +587,7 @@ static int hle_m1a4(void)
                            * w as an integer (FTOI0.w at 0x20A; the clipper's ITOF0 turns it back), vf21 and vf23 (its
                            * fog), the clip register */
         vu1.vi[12] = (u16)kick;
-        vu1.vi[11] = 0;                                     /* set in the jump's delay slot (0x210) */
+        vu1.vi[11] = (u16)lit;                              /* set in the jump's delay slot (0x210; 0x2EC: 1) */
         _mm_storeu_ps(vu1.vf[22].f, dif);
         vu1.vf[22].u[3] = rgba_w;
         _mm_storeu_ps(vu1.vf[21].f, amb); vu1.vf[21].f[3] = fogk;      /* ambient, fog scale (its fog) */
@@ -571,10 +606,10 @@ static int hle_try(void)
     int done;
     memcpy(&m, vu1.mem, 4);
     m &= 0xFFFF;
-    if (m != 0x030 && m != 0x1A4) return 0;
+    if (m != 0x030 && m != 0x1A4 && m != 0x274) return 0;
     csr = _mm_getcsr();
     _mm_setcsr((csr & ~0x6000u & ~0x3Fu) | 0x6000u | 0x8040u | 0x1F80u);   /* as run_begin: RZ, FTZ, DAZ, masked */
-    done = m == 0x030 ? hle_m030() : hle_m1a4();
+    done = m == 0x030 ? hle_m030() : hle_m1a4(m == 0x274);
     _mm_setcsr(csr);
     if (done == 2) run_program();   /* the rest (the clipper) in the microprogram, from vu1.tpc */
     if (done) hle_runs++; else hle_declined++;
@@ -671,7 +706,7 @@ static int hle_dispatch(void)
     if (hle_mode == 2) {
         u32 m;
         memcpy(&m, vu1.mem, 4);
-        if ((m & 0xFFFF) != 0x030 && (m & 0xFFFF) != 0x1A4) return 0;
+        if ((m & 0xFFFF) != 0x030 && (m & 0xFFFF) != 0x1A4 && (m & 0xFFFF) != 0x274) return 0;
         if (++hle_seen % hle_every) return hle_try();
         return hle_verify_run();
     }

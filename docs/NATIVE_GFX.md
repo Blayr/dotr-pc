@@ -133,6 +133,12 @@ pixel difference per screen), as the fusion tint was checked.
   clipper still in the microprogram ~18% (it nearly always has work: the "phantom" first test marks the first two
   vertices of most runs, since vi02 is the last F word after a clipper run); GS worker: texture uploads ~22%, the
   fast renderer's triangles ~13%, the GIF runs ~8%, driver/D3D calls ~24%.
+- Battles use only the lit pair, 0x0E8 and 0x274 (0x274 is 90-97% of their VU1 work). 0x274 is 0x1A4 plus a
+  height fog (h = M(86-89) * p3 with p3.w; fog = max(min(depth fog, vf06.w) + min(c83.y - h.y * c83.x, 0), 0)), the
+  clip matrix reloaded from memory with every vertex, vf31.xy = c83.xy, and the same clipper entered with vi11 = 1
+  (its lit path). Done in C as hle_m1a4(lit): verify over three battle animations 503,808 runs, 0 differences;
+  12-animation sweep, mean frame 21.9 -> 17.6 ms. Its skinned loop (few runs) and 0x0E8 (3-10%) still run in the
+  microprogram.
 - Next: the GPU step. One command per batch into the GS stream (draw order kept) carrying the raw vertices, the
   matrices and constants; fast.c uploads them and a vertex shader does the transform, colour, fog and cull. Open
   points: the dirty rectangle without CPU positions, the PS2's whole-triangle cull and its clipper in the shader,
