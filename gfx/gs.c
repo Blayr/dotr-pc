@@ -169,10 +169,74 @@ static void vertex_kick(u64 xyz, int with_fog, int draw)
 /* PACKED vertices of the shape every VU1 draw method of the game sends (a GIF tag with NREG 3, REGS ST RGBAQ XYZF2:
  * 0x412): gif.c hands whole runs of them here instead of three register writes each. The same as packed_write's
  * writes: ST (Q latched), RGBAQ with the latched Q, XYZF2 or, with ADC, XYZF3 (kicked, not drawn). */
+int gs_draw_tri_run(const gs_vertex *v, int nv, const u16 *idx, int ntri);   /* gs_draw.c */
+
+/* A run of triangles (strip, fan or list) for gs_draw_tri_run: the vertices vertex_kick would make (the queued
+ * ones first), the triangles it would draw (indices, three each; ADC kicks advance without drawing), and the
+ * queue it would leave. 0 when the run is not a triangle run this can take. */
+#define RUN_MAXV 1024
+static int packed_412_run(const qword *q, u32 n, float *q_latch)
+{
+    static gs_vertex v[RUN_MAXV + 2];
+    static u16 idx[3 * RUN_MAXV];
+    static int checked = -1;
+    u32 type = (u32)(gs.prim & 7), k;
+    u64 attr = prim_attr();
+    const gs_ctx *c = &gs.ctx[(attr >> 9) & 1];
+    s32 ox = (s32)BITS(c->xyoffset, 0, 16), oy = (s32)BITS(c->xyoffset, 32, 16);
+    int nv = 0, ntri = 0, qn, i;
+    u16 qv[3];
+    float latch = *q_latch;
+    u64 st = gs.st, rgbaq = gs.rgbaq;
+    if (checked < 0) checked = !getenv("DOTR_GS_SHIFT") && !getenv("DOTR_GS_MAXPRIM") && !getenv("DOTR_GS_RUNS_OFF");
+    if (!checked || type < 3 || type > 5 || n > RUN_MAXV || gs.vcount > 2) return 0;
+    for (i = 0; i < gs.vcount; i++) { v[nv] = gs.vq[i]; qv[i] = (u16)nv++; }
+    qn = gs.vcount;
+    for (k = 0; k < n; k++, q += 3) {
+        gs_vertex *w = &v[nv];
+        u32 qb;
+        u64 xyz;
+        memcpy(&latch, &q[0].w[2], 4);
+        st = q[0].w[0] | ((u64)q[0].w[1] << 32);
+        memcpy(&qb, &latch, 4);
+        rgbaq = (q[1].w[0] & 0xFF) | ((u64)(q[1].w[1] & 0xFF) << 8) | ((u64)(q[1].w[2] & 0xFF) << 16) |
+                ((u64)(q[1].w[3] & 0xFF) << 24) | ((u64)qb << 32);
+        xyz = (q[2].w[0] & 0xFFFF) | ((u64)(q[2].w[1] & 0xFFFF) << 16);
+        /* as vertex_kick (XYZF2/3: z and fog from the register) */
+        w->x = (s32)(xyz & 0xFFFF) - ox;
+        w->y = (s32)((xyz >> 16) & 0xFFFF) - oy;
+        w->z = (q[2].w[2] >> 4) & 0xFFFFFF;
+        w->f = (u8)((q[2].w[3] >> 4) & 0xFF);
+        w->r = (u8)rgbaq; w->g = (u8)(rgbaq >> 8); w->b = (u8)(rgbaq >> 16); w->a = (u8)(rgbaq >> 24);
+        memcpy(&w->q, &qb, 4);
+        { u32 sb = (u32)st, tb = (u32)(st >> 32); memcpy(&w->s, &sb, 4); memcpy(&w->t, &tb, 4); }
+        w->u = BITS(gs.uv, 0, 14); w->v = BITS(gs.uv, 16, 14);
+        qv[qn++] = (u16)nv++;
+        if (qn < 3) continue;
+        if (!(q[2].w[3] & 0x8000)) { idx[3 * ntri] = qv[0]; idx[3 * ntri + 1] = qv[1]; idx[3 * ntri + 2] = qv[2]; ntri++; }
+        switch (type) {
+        case 4: qv[0] = qv[1]; qv[1] = qv[2]; qn = 2; break;   /* triangle strip */
+        case 5: qv[1] = qv[2]; qn = 2; break;                  /* triangle fan keeps v[0] */
+        default: qn = 0; break;
+        }
+    }
+    if (!gs_draw_tri_run(v, nv, idx, ntri)) return 0;
+    /* what the writes and kicks leave: ST, RGBAQ, the latched Q, the vertex queue */
+    gs.st = st; gs.rgbaq = rgbaq; *q_latch = latch;
+    for (i = 0; i < qn; i++) gs.vq[i] = v[qv[i]];
+    gs.vcount = qn;
+    return 1;
+}
+
+/* PACKED vertices of the shape every VU1 draw method of the game sends (a GIF tag with NREG 3, REGS ST RGBAQ XYZF2:
+ * 0x412): gif.c hands whole runs of them here instead of three register writes each. The same as packed_write's
+ * writes: ST (Q latched), RGBAQ with the latched Q, XYZF2 or, with ADC, XYZF3 (kicked, not drawn). Triangles go to
+ * the fast renderer as one run when it can take them (packed_412_run); otherwise one kick at a time. */
 int gs_packed_412(const qword *q, u32 n, float *q_latch)
 {
     u32 k;
     if (gs_trace()) return 0;   /* register traces: the general path, which logs each write */
+    if (packed_412_run(q, n, q_latch)) return 1;
     for (k = 0; k < n; k++, q += 3) {
         u32 qb;
         memcpy(q_latch, &q[0].w[2], 4);

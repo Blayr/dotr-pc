@@ -1294,39 +1294,51 @@ static void fast_state_of(const draw_env *e, fast_state *f)
     f->ta0 = e->ta0; f->ta1 = e->ta1; f->aem = e->aem; f->fogr = e->fogr; f->fogg = e->fogg; f->fogb = e->fogb;
 }
 
+/* The texels a primitive can reach (blocks tlo..thi): the region modes go beyond the texture's size (wrap()), into
+ * GS memory the GPU must see as it is now (an effect in the monster battles clamps V to 896..1023 of a 256-high
+ * texture), and the mip levels it may sample. Depends on the state only: worked out once per gs_state_gen. */
+static void tex_range(const draw_env *e, u32 *tlo, u32 *thi)
+{
+    static u32 tex_gen, tex_lo, tex_hi;
+    extern u32 gs_state_gen;
+    u32 x0, x1, y0, y1;
+    int i;
+    if (tex_gen == gs_state_gen && gs_state_gen) { *tlo = tex_lo; *thi = tex_hi; return; }
+    texel_reach(e->wms, 1u << e->tw, (u32)e->minu, (u32)e->maxu, &x0, &x1);
+    texel_reach(e->wmt, 1u << e->th, (u32)e->minv, (u32)e->maxv, &y0, &y1);
+    gs_rect_blocks(e->tpsm, e->tbp, e->tbw, x0, y0, x1, y1, tlo, thi);
+    for (i = 1; i <= e->mxl && i <= 6; i++) {
+        u32 lw = (1u << e->tw) >> i, lh = (1u << e->th) >> i, llo, lhi;
+        gs_rect_blocks(e->tpsm, e->mtbp[i], e->mtbw[i], 0, 0, (lw ? lw : 1) - 1, (lh ? lh : 1) - 1, &llo, &lhi);
+        if (llo < *tlo) *tlo = llo;
+        if (lhi > *thi) *thi = lhi;
+    }
+    tex_gen = gs_state_gen; tex_lo = *tlo; tex_hi = *thi;
+}
+
+/* The fast renderer's view of the state, built once per gs_state_gen (gs_fast_state_tag tells resolve so) */
+static const fast_state *fast_state_cur(const draw_env *e)
+{
+    static fast_state fs;   /* static: no 200-byte clear per primitive */
+    static u32 fs_gen;
+    extern u32 gs_state_gen, gs_fast_state_tag;
+    if (fs_gen != gs_state_gen) { fast_state_of(e, &fs); fs_gen = gs_state_gen; }
+    gs_fast_state_tag = fs_gen;
+    return &fs;
+}
+
 static void gpu_queue_prim(draw_env *e, const gs_vertex *v, u32 type, int nv)
 {
     gpu_prim p;
     u32 wlo[2], whi[2], tlo = 1, thi = 0;
-    int nw = 0, i, r;
-    static u32 tex_gen, tex_lo, tex_hi;   /* the texture's blocks depend on the state only: once per gs_state_gen */
-    extern u32 gs_state_gen;
-    if (e->tme && tex_gen == gs_state_gen && gs_state_gen) { tlo = tex_lo; thi = tex_hi; }
-    else if (e->tme) {
-        u32 x0, x1, y0, y1;
-        /* the texels it can reach: the region modes go beyond the texture's size (wrap()), into GS memory the GPU
-         * must see as it is now (an effect in the monster battles clamps V to 896..1023 of a 256-high texture) */
-        texel_reach(e->wms, 1u << e->tw, (u32)e->minu, (u32)e->maxu, &x0, &x1);
-        texel_reach(e->wmt, 1u << e->th, (u32)e->minv, (u32)e->maxv, &y0, &y1);
-        gs_rect_blocks(e->tpsm, e->tbp, e->tbw, x0, y0, x1, y1, &tlo, &thi);
-        for (i = 1; i <= e->mxl && i <= 6; i++) {   /* the mip levels it may sample too */
-            u32 lw = (1u << e->tw) >> i, lh = (1u << e->th) >> i, llo, lhi;
-            gs_rect_blocks(e->tpsm, e->mtbp[i], e->mtbw[i], 0, 0, (lw ? lw : 1) - 1, (lh ? lh : 1) - 1, &llo, &lhi);
-            if (llo < tlo) tlo = llo;
-            if (lhi > thi) thi = lhi;
-        }
-        tex_gen = gs_state_gen; tex_lo = tlo; tex_hi = thi;
-    }
+    int nw = 0, r;
+    if (e->tme) tex_range(e, &tlo, &thi);
     if (gs_fast_on && type >= 3 && type <= 6) {   /* renderer=fast: the GPU's own pipeline when it can */
-        static fast_state fs;   /* static: no 200-byte clear per primitive */
-        static u32 fs_gen;      /* built from the registers of that gs_state_gen (gs_fast_state_tag: resolve's cache) */
-        extern u32 gs_state_gen, gs_fast_state_tag;
-        if (fs_gen != gs_state_gen) { fast_state_of(e, &fs); fs_gen = gs_state_gen; }
-        gs_fast_state_tag = fs_gen;
+        const fast_state *fs = fast_state_cur(e);
         if (type == 6) {        /* sprites: sprite_rows' set-up gives the shader their exact texture coordinates */
             if (gpu_prim_of(e, v, type, &p) < 0) return;
-            if (gs_fast_prim(&fs, v, (int)type, &p, tlo, thi)) return;
-        } else if (gs_fast_prim(&fs, v, (int)type, NULL, tlo, thi)) return;   /* triangles: no exact set-up needed */
+            if (gs_fast_prim(fs, v, (int)type, &p, tlo, thi)) return;
+        } else if (gs_fast_prim(fs, v, (int)type, NULL, tlo, thi)) return;   /* triangles: no exact set-up needed */
     }
     r = gpu_prim_of(e, v, type, &p);
     if (r < 0) return;
@@ -1438,6 +1450,34 @@ void gs_census_field(void)
     census_used = 0;
 }
 
+/* gs_draw_prim's set-up from the registers, again only when one of them got a new value (gs_state_gen) */
+static draw_env *state_env(void)
+{
+    extern u32 gs_state_gen;
+    static draw_env cached;
+    static u32 cached_gen;
+    static int nocache = -1;
+    if (nocache < 0) nocache = getenv("DOTR_GS_STATE_CACHE") && getenv("DOTR_GS_STATE_CACHE")[0] == '0';
+    if (nocache || cached_gen != gs_state_gen) { env_setup(&cached); cached_gen = gs_state_gen; }
+    return &cached;
+}
+
+/* A GIF run's triangles in one state (gs.c gs_packed_412), drawn by the fast renderer in one go: v the vertices,
+ * idx three indices per triangle. 1: done; 0: the caller kicks them one at a time as before. */
+int gs_draw_tri_run(const gs_vertex *v, int nv, const u16 *idx, int ntri)
+{
+    u32 type = (u32)(gs.prim & 7), tlo = 1, thi = 0;
+    draw_env *e;
+    if (gfx_no_draw) return 1;
+    if (!gs_fast_on || !gs_gpu_only || type < 3 || type > 5) return 0;
+    if (census_on < 0) census_on = getenv("DOTR_GS_CENSUS") ? atoi(getenv("DOTR_GS_CENSUS")) : 0;
+    if (census_on > 0) return 0;
+    e = state_env();
+    if (e->tme && (tt_dump || tt_repl)) return 0;
+    if (e->tme) tex_range(e, &tlo, &thi);
+    return gs_fast_tris(fast_state_cur(e), v, nv, idx, ntri, tlo, thi);
+}
+
 void gs_draw_prim(const gs_vertex *v, int n)
 {
     if (gfx_no_draw) return;
@@ -1447,12 +1487,9 @@ void gs_draw_prim(const gs_vertex *v, int n)
     if (census_on > 0) census_add(type, gs_gpu_only ? 2 : (type != 7 && gs_par_threads() > 1) ? 1 : 0);
     {   /* the set-up from the registers, again only when one of them got a new value (gs_state_gen); the buffer tables
          * are looked up each time (a lookup elsewhere may retire them) */
-        extern u32 gs_state_gen;
-        static draw_env cached;
-        static u32 cached_gen;
-        static int nocache = -1;
-        if (nocache < 0) nocache = getenv("DOTR_GS_STATE_CACHE") && getenv("DOTR_GS_STATE_CACHE")[0] == '0';
-        if (nocache || cached_gen != gs_state_gen) { env_setup(&cached); cached_gen = gs_state_gen; }
+        draw_env cached_dummy, *cp = state_env();
+#define cached (*cp)
+        (void)cached_dummy;
         if (gs_gpu_only && type >= 3 && type <= 6 && !(cached.tme && (tt_dump || tt_repl))) {
             /* the GPU draws it (triangles, sprites: never walked on the CPU): no buffer tables needed */
             gpu_queue_prim(&cached, v, type, type == 6 ? 2 : 3);
@@ -1465,6 +1502,7 @@ void gs_draw_prim(const gs_vertex *v, int n)
             return;
         }
         e = cached;   /* the CPU paths change their copy (texture rows, threads) */
+#undef cached
     }
     if (e.tme && (tt_dump || tt_repl)) e.repl = tex_tools(&e, v, type == 0 ? 1 : (type <= 2 || type == 6) ? 2 : 3);
     if (gs_gpu_on && type != 7) {

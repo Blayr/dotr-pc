@@ -970,6 +970,67 @@ int gs_fast_prim(const fast_state *s, const gs_vertex *v, int type, const gpu_pr
     return 1;
 }
 
+/* A run of triangles in one state (gs_draw.c gs_draw_tri_run: one GIF run of a strip, fan or list): v the run's
+ * vertices, idx three indices per triangle into v. Each vertex is converted once (a strip's vertex belongs to three
+ * triangles) and the state is resolved once. The same vertices in the same order and the same dirty rectangle as
+ * one gs_fast_prim per triangle, so the same pictures. 1: all queued (or nothing to draw); 0: the caller draws them
+ * one at a time (the exact path, a programmable blend, a stale target, a run too long for the vertex buffer). */
+#define FT_MAXV 2048
+int gs_fast_tris(const fast_state *s, const gs_vertex *v, int nv, const u16 *idx, int ntri, u32 tlo, u32 thi)
+{
+    static fvert cv[FT_MAXV];
+    const bstate *sp;
+    int rr, k, i;
+    if (!gs_fast_on) return 0;
+    if (ntri <= 0) return 1;
+    if (3 * ntri > VB_VERTS - 6 || nv > FT_MAXV) return 0;
+    rr = resolve(s, tlo, thi, &sp);
+    if (rr == 2) return 1;   /* nothing of it can be drawn (as gs_fast_prim reports each) */
+    if (rr != 1) return 0;
+    if (sp->prog || sp->ct->stale || (sp->zt && sp->zt->stale)) return 0;
+    if (nvq && (nvq + 3 * ntri > VB_VERTS || (cur_serial != st_serial && memcmp(sp, &cur, sizeof cur) != 0))) {
+        flush_batch();
+        if (last_epoch != fast_epoch) return 0;
+    }
+    if (cur_serial != st_serial) { cur = *sp; cur_serial = st_serial; }
+    {
+        float zs = zscale_of(s->zpsm);
+        u32 zm = zmax_of(s->zpsm);
+        s32 mnx = 0x7FFFFFFF, mxx = -0x7FFFFFFF, mny = 0x7FFFFFFF, mxy = -0x7FFFFFFF;
+        fvert *o = vq + nvq;
+        for (i = 0; i < nv; i++) put_vert(&cv[i], &v[i], &v[i], s, zs, zm);
+        for (k = 0; k < ntri; k++, o += 3) {
+            const u16 *t = idx + 3 * k;
+            for (i = 0; i < 3; i++) {
+                const gs_vertex *w = &v[t[i]];
+                o[i] = cv[t[i]];
+                if (w->x < mnx) mnx = w->x;
+                if (w->x > mxx) mxx = w->x;
+                if (w->y < mny) mny = w->y;
+                if (w->y > mxy) mxy = w->y;
+            }
+            if (!s->iip) {   /* flat shading: the last vertex's colour */
+                const fvert *c = &cv[t[2]];
+                o[0].r = o[1].r = c->r; o[0].g = o[1].g = c->g; o[0].b = o[1].b = c->b; o[0].a = o[1].a = c->a;
+            }
+        }
+        nvq += 3 * ntri;
+        sp->ct->dirty = 1;
+        if (sp->zt && (sp->depth & 4)) sp->zt->dirty = 1;
+        {   /* the union of the triangles' boxes, as gs_fast_prim marks them one by one */
+            int x0 = mnx >> 4, y0 = mny >> 4, x1 = ((mxx + 15) >> 4) + 1, y1 = ((mxy + 15) >> 4) + 1;
+            if (x0 < (int)sp->sc.left) x0 = (int)sp->sc.left;
+            if (y0 < (int)sp->sc.top) y0 = (int)sp->sc.top;
+            if (x1 > (int)sp->sc.right) x1 = (int)sp->sc.right;
+            if (y1 > (int)sp->sc.bottom) y1 = (int)sp->sc.bottom;
+            target_mark(sp->ct, x0, y0, x1, y1);
+            if (sp->zt && (sp->depth & 4)) target_mark(sp->zt, x0, y0, x1, y1);
+        }
+    }
+    n_fast += (unsigned long long)ntri;
+    return 1;
+}
+
 /* ---- the pixels of lines and points ------------------------------------------------------------------------- */
 
 /* gs_draw.c walks a line or point as the exact renderer does (draw_line / draw_point) and hands each pixel here: one
