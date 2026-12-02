@@ -113,6 +113,13 @@ pixel difference per screen), as the fusion tint was checked.
   board scenario: 0 differences) and `verify:200` over `tests/padscripts/continue_to_duel.txt` (title, menus,
   Continue, campaign map, a duel: ~3,100 batches, 0 differences, 0 declined); screenshots bit-identical. Board: VU1
   instructions still emulated per field 1.8 M -> 0.22 M, VU1 time 7.2 -> 4.0 ms per field.
+- The GS worker's per-primitive work (perf per thread on the board, `toolchain/perfthreads.py`): no state copies
+  per primitive in fast.c, no buffer-table lookups for GPU-drawn primitives, texture ranges once per state, and
+  runs of ST/RGBAQ/XYZF2 vertices taken whole by the parser (`gs_packed_412`): the worker's share 33% -> 26%,
+  pictures bit-identical.
+- Board, uncapped (`--fast`), everything above in both: VU1 draw methods in C off / on: 104.9 / 132.6 fields per
+  second, total CPU 25.8 / 21.7 ms per field (all threads, task-clock). No thread is saturated any more on the Deck
+  (GS worker ~85%, VU1 worker ~73%, game ~55% busy; GPU ~60%): on a 2-core PC the total is what counts.
 - Next: the GPU step. One command per batch into the GS stream (draw order kept) carrying the raw vertices, the
   matrices and constants; fast.c uploads them and a vertex shader does the transform, colour, fog and cull. Open
   points: the dirty rectangle without CPU positions, the PS2's whole-triangle cull and its clipper in the shader,
