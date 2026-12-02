@@ -168,6 +168,14 @@ pixel difference per screen), as the fusion tint was checked.
   (its lit path). Done in C as hle_m1a4(lit): verify over three battle animations 503,808 runs, 0 differences;
   12-animation sweep, mean frame 21.9 -> 17.6 ms. Its skinned loop (few runs) and 0x0E8 (3-10%) still run in the
   microprogram.
+- The clipper's per-triangle part as generated C (gfx/vu1x/vu1clip.py, the plan above; DOTR_VU1HLE_CLIPX=0 turns it
+  off): battle sweep 1-12 mean frame 17.6 -> 12.2 ms. Verify: battles 1-3 in full (503,808 runs), 4-60 one run in 7
+  (974,848 checked), the play path one in 50 (12,288): 0 differences. Board: ~3% fewer instructions per field; at
+  60 Hz 1-2% less CPU, but uncapped ~3% fewer fields/s, with the cores at a lower clock (power limit suspected, not
+  shown). vf0 is read through a volatile: the compiler folded x * 1.0 and denormals were not flushed.
+  Still in the microprogram: 0x0E8, 0x580/0x6D4, the skinned loops of 0x1A4 and 0x274.
+- All of this is still the PS2 pipeline on the CPU, made cheaper: the draw list, texture cache and native 2D of the
+  design below are not started.
 - Next: the GPU step. One command per batch into the GS stream (draw order kept) carrying the raw vertices, the
   matrices and constants; fast.c uploads them and a vertex shader does the transform, colour, fog and cull. Open
   points: the dirty rectangle without CPU positions, the PS2's whole-triangle cull and its clipper in the shader,

@@ -878,6 +878,7 @@ static unsigned int run_begin(runst *st)
 /* DOTR_VU1_STATS=<fields>: every that many fields, the VU1 programs run, instruction pairs executed and cycles */
 static u64 st_runs, st_pairs, st_cycles;
 static u64 hle_runs, hle_declined;               /* runs vu1hle.h did in C, and left to the microprogram */
+static u64 hle_tris, hle_tris_back;              /* vu1hle.h: triangles clipped in C, and put back */
 static u64 hle_why[8];                           /* vu1hle.h: why runs were left (skinned, short, odd, overflow, w=0) */
 u32 vu1_stat_entry;                              /* the running program's entry (pair address) */
 static u32 ent_runs[0x800]; static u64 ent_pairs[0x800];   /* per entry point, for the stats lines */
@@ -915,6 +916,10 @@ void vu1_stats_field(void)
         hw_log(2, "vu1 stats:   left: %llu skinned, %llu short batch, %llu odd input, %llu overflow, %llu w=0, %llu second pass",
                (unsigned long long)hle_why[0], (unsigned long long)hle_why[1], (unsigned long long)hle_why[2],
                (unsigned long long)hle_why[3], (unsigned long long)hle_why[4], (unsigned long long)hle_why[5]);
+    if (hle_tris)
+        hw_log(2, "vu1 stats:   clipper: %llu triangles in C, %llu of them put back (an overflow) and clipped by the translation",
+               (unsigned long long)hle_tris, (unsigned long long)hle_tris_back);
+    hle_tris = hle_tris_back = 0;
     memset(hle_why, 0, sizeof hle_why);
     hle_runs = hle_declined = 0;
     st_runs = st_pairs = st_cycles = 0;

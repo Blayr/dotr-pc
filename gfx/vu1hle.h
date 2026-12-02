@@ -621,6 +621,21 @@ static void hle_run_until(u32 start, u32 stop)
     run_end(&st, csr);
 }
 
+/* One culled triangle's clipping in the generated C (gfx/vu1x/vu1clip.py); 0: it was put back (an overflow), the
+ * caller clips it with the translation. Counted for the stats line. */
+static int hle_clip_tri(void)
+{
+#if defined(VU1X_GENERATED_OK) && defined(VU1X_CLIP)
+    static int on = -1;
+    if (on < 0) on = !(getenv("DOTR_VU1HLE_CLIPX") && getenv("DOTR_VU1HLE_CLIPX")[0] == '0');
+    if (!on || vu1x_state != 1) return 0;
+    hle_tris++;
+    if (clip_tri_x()) return 1;
+    hle_tris_back++;
+#endif
+    return 0;
+}
+
 static __forceinline u16 h_ilw(u32 q, int lane) { u16 v; memcpy(&v, vu1.mem + ((q * 16u + lane * 4u) & (VU1_MEM_BYTES - 1)), 2); return v; }
 static __forceinline void h_sq(u32 q, __m128i v) { _mm_storeu_si128((__m128i *)(vu1.mem + ((q * 16u) & (VU1_MEM_BYTES - 1))), v); }
 static __forceinline __m128i h_itof0(__m128i v) { return _mm_castps_si128(_mm_cvtepi32_ps(v)); }
@@ -677,7 +692,7 @@ static int hle_clipper(void)
                 _mm_storeu_si128((__m128i *)vu1.vf[11].u, r11); _mm_storeu_si128((__m128i *)vu1.vf[12].u, r12);
                 _mm_storeu_si128((__m128i *)vu1.vf[13].u, r13); _mm_storeu_si128((__m128i *)vu1.vf[14].u, r14);
                 _mm_storeu_si128((__m128i *)vu1.vf[15].u, r15);
-                hle_run_until(0x382, 0x576);
+                if (!hle_clip_tri()) hle_run_until(0x382, 0x576);
                 v01 = vu1.vi[1]; v02 = vu1.vi[2]; v10 = vu1.vi[10]; v14 = vu1.vi[14]; v15 = vu1.vi[15];
                 r07 = _mm_loadu_si128((const __m128i *)vu1.vf[7].u); r08 = _mm_loadu_si128((const __m128i *)vu1.vf[8].u);
                 r09 = _mm_loadu_si128((const __m128i *)vu1.vf[9].u); r10 = _mm_loadu_si128((const __m128i *)vu1.vf[10].u);

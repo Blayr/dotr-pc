@@ -99,6 +99,7 @@ if(Python3_FOUND AND EXISTS "${DOTR_ISO}")
   add_custom_command(OUTPUT ${VU1X_INC_FILE}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vu1x/gen_vu1x.py "${DOTR_ISO}" ${VU1X_INC_FILE}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/vu1x/gen_vu1x.py ${CMAKE_CURRENT_SOURCE_DIR}/vu1x/vu1_image.py
+            ${CMAKE_CURRENT_SOURCE_DIR}/vu1x/vu1clip.py
     COMMENT "Translating the game's VU1 programs from the disc")
   set_source_files_properties(vu1.c PROPERTIES OBJECT_DEPENDS ${VU1X_INC_FILE})
   # thousands of small translated functions with fixed-size local arrays: no per-call stack cookie

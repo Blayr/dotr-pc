@@ -24,6 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import vu1_image  # noqa: E402
+import vu1clip    # noqa: E402  (the clipper's per-triangle part as straight C: gfx/vu1hle.h)
 
 PAIRS = 2048
 # Addresses gfx/vu1hle.h runs the translation up to and resumes from in C (the game's clipper returns to 0x576
@@ -257,6 +258,7 @@ def generate(img):
             "        if (st.guard > 4000000) { hw_log(0, \"vu1: program at %03x did not end\", vu1.tpc); break; }",
             "    }",
             "    run_end(&st, csr);", "}", ""]
+    out.append(vu1clip.generate(img))
     return "\n".join(out)
 
 
