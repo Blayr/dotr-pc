@@ -412,12 +412,29 @@ static void hwreg_gpu(const u32 *words, u32 nwords, u32 l0, u32 partial0, int pa
     gs_gpu_upload(dbp, dbw, dpsm, dsax, dsay, rrw, l0, pix, k);
 }
 
+static u16 blks[65535];
+
+/* renderer=gpu with native2d.c: gs_vram holds what was just written to a rectangle, whatever the GPU drew there before */
+static void cpu_has_rect(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 w, u32 h)
+{
+    int n;
+    if (!w || !h || x + w > 2048 || y + h > 2048) return;
+    n = gs_rect_blocklist(psm, bp, bw, x, y, x + w - 1, y + h - 1, 1, blks, 65535);
+    while (n-- > 0) gs_gpu_cpu_has(blks[n] >> 2, blks[n] & 3);
+    n = gs_rect_blocklist(psm, bp, bw, x, y, x + w - 1, y + h - 1, 0, blks, 65535);
+    while (n-- > 0) gs_gpu_cpu_touch(blks[n]);
+}
+
 void gs_write_hwreg(const u32 *words, u32 nwords)
 {
     u32 rrw = BITS(gs.trxreg, 0, 12), l0 = gs.trx_y * rrw + gs.trx_x, partial0 = gs.trx_partial[0];
     int active = gs.trx_active, partial_bytes0 = gs.trx_partial_bytes;
     hwreg_cpu(words, nwords);
     if (gs_gpu_on && active) hwreg_gpu(words, nwords, l0, partial0, partial_bytes0);
+    if (gs_gpu_only && active && !gs.trx_active && gs_native_on()) {
+        u32 dbp = BITS(gs.bitbltbuf, 32, 14), dbw = BITS(gs.bitbltbuf, 48, 6), dpsm = BITS(gs.bitbltbuf, 56, 6);
+        cpu_has_rect(dpsm, dbp, dbw, BITS(gs.trxpos, 32, 11), BITS(gs.trxpos, 48, 11), rrw, BITS(gs.trxreg, 32, 12));
+    }
 }
 
 static void trx_local_to_local(void)
@@ -429,8 +446,14 @@ static void trx_local_to_local(void)
     u32 dsax = BITS(gs.trxpos, 32, 11), dsay = BITS(gs.trxpos, 48, 11), dir = BITS(gs.trxpos, 59, 2);
     u32 rrw = BITS(gs.trxreg, 0, 12), rrh = BITS(gs.trxreg, 32, 12);
     u32 x, y;
+    int follow = 0;
+    if (gs_gpu_only && gs_native_on() && rrw && rrh && ssax + rrw <= 2048 && ssay + rrh <= 2048) {
+        /* native2d.c: gs_vram does the copy too when it holds the source (textures moved about) */
+        int n = gs_rect_blocklist(spsm, sbp, sbw, ssax, ssay, ssax + rrw - 1, ssay + rrh - 1, 0, blks, 65535);
+        follow = n > 0 && !gs_gpu_cpu_behind(blks, n, 15, 0);
+    }
     gs_gpu_copy(sbp, sbw, spsm, ssax, ssay, dbp, dbw, dpsm, dsax, dsay, dir, rrw, rrh);
-    if (gs_gpu_only) return;   /* renderer=gpu: GS memory is the GPU's (gs_vram is brought back when read) */
+    if (gs_gpu_only && !follow) return;   /* renderer=gpu: GS memory is the GPU's (gs_vram is brought back when read) */
     for (y = 0; y < rrh; y++) {
         u32 yy = (dir & 2) ? rrh - 1 - y : y;
         for (x = 0; x < rrw; x++) {
@@ -439,6 +462,7 @@ static void trx_local_to_local(void)
             gs_write_pixel(dpsm, dbp, dbw, (dsax + xx) & 2047, (dsay + yy) & 2047, v);
         }
     }
+    if (follow) cpu_has_rect(dpsm, dbp, dbw, dsax, dsay, rrw, rrh);
 }
 
 void gs_local_to_host(u32 dst_addr, u32 qwc)
@@ -497,6 +521,9 @@ void gs_state_reset(void)   /* gs_invalidate_all: the registers may have been re
 
 void gs_write_reg(u32 reg, u64 v)
 {
+    extern int gs_native_collecting;
+    int gs_native_reg(u32 reg, u64 v);   /* native2d.c: a marker (register 0x7F), or the registers it announced */
+    if (gs_native_collecting || reg == 0x7F) { gs_native_reg(reg, v); return; }
     static int nocache = -1;   /* DOTR_GS_STATE_CACHE=0: every state register write counts as a change (checking) */
     if (nocache < 0) nocache = getenv("DOTR_GS_STATE_CACHE") && getenv("DOTR_GS_STATE_CACHE")[0] == '0';
     if (reg < 0x50 && !(reg >= 0x01 && reg <= 0x05) && reg != 0x0A && reg != 0x0C && reg != 0x0D &&

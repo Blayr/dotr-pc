@@ -58,6 +58,8 @@ def update(src_dir):
         hlsl = known.get(name, (None,))[0] or name.split('_')[0] + '.hlsl'
         if name.startswith('fast_'):
             hlsl = known.get(name, (None,))[0] or ('fast_draw.hlsl' if name in ('fast_vs', 'fast_ps') else 'fast_conv.hlsl')
+        if name.startswith('nr_'):
+            hlsl = '../../render/nr.hlsl'
         if name.startswith('readout'):
             hlsl = 'readout.hlsl'
         if not os.path.exists(os.path.join(HERE, hlsl)):

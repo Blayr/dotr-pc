@@ -486,6 +486,34 @@
    "why": "duel UI note for the preview: a move finishes",
    "old": "{\n#ifdef DOTR_ORACLE\n",
    "new": "{\n    { void rt_ui_note(const char *what, int a, int b, int c, int d); rt_ui_note(\"FinishMove\", nSide, nID, nX, nZ); }   /* mods */\n#ifdef DOTR_ORACLE\n"
+  },
+  {
+   "file": "render_exprim.c",
+   "mod": "native",
+   "why": "ExSortPrim_Pipe: a marker (A+D register 0x7F, gfx/native2d.c) before the shape's registers while the native renderer is on; its count is filled in at the end",
+   "old": "    cursor[3] = 0xE;\n    texture = flags & 0x20;",
+   "new": "    cursor[3] = 0xE;\n    { int gs_native_on(void); if (gs_native_on()) { cursor[4] = 0; cursor[5] = 0x7F; cursor += 2; } }   /* native: the marker */\n    texture = flags & 0x20;"
+  },
+  {
+   "file": "render_exprim.c",
+   "mod": "native",
+   "why": "ExSortPrim_Pipe: the marker's count",
+   "old": "    length = ((cursor - start) >> 1) - 1;",
+   "new": "    length = ((cursor - start) >> 1) - 1;\n    if (start[5] == 0x7F) start[4] = 0x4E520000u | (u32)(length - 2);   /* native: how many registers follow the marker */"
+  },
+  {
+   "file": "render_exprim.c",
+   "mod": "native",
+   "why": "ExSortNode_Pipe: the same marker",
+   "old": "    p[3] = 0xe;\n",
+   "new": "    p[3] = 0xe;\n    { int gs_native_on(void); if (gs_native_on()) { p[4] = 0; p[5] = 0x7F; p += 2; } }   /* native: the marker */\n"
+  },
+  {
+   "file": "render_exprim.c",
+   "mod": "native",
+   "why": "ExSortNode_Pipe: the marker's count",
+   "old": "    size = ((p - start) >> 1) - 1;",
+   "new": "    size = ((p - start) >> 1) - 1;\n    if (start[5] == 0x7F) start[4] = 0x4E520000u | (u32)(size - 2);   /* native: how many registers follow the marker */"
   }
  ],
  "mod_hooks_why": "Hook points for the optional mods in mods/ (off by default; DotR-PC.ini mod_<name>=1). Applied by gen/porter.py to its own output, last, each exactly once: they are written against the generated code. With every mod off each hook leaves the game as it was."

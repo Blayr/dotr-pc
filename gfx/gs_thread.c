@@ -165,6 +165,7 @@ void gs_thread_put_gif(int path, const qword *q, u32 nq)
 
 void gs_thread_put_dma(int begin)
 {
+    gs_native_model_close();
     entry *e = (entry *)reserve(sizeof(entry));
     e->type = begin ? E_DMA_BEGIN : E_DMA_END; e->path = 0; e->nq = 0; e->csr = CSR_MODE(_mm_getcsr());
     publish(sizeof(entry));

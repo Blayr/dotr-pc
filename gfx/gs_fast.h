@@ -15,6 +15,10 @@ void gs_invalidate_all(void);
 /* Free replaced texture buffers; only when nothing is queued or being drawn (gs_flush calls it). */
 void gs_tex_free_retired(void);
 void gs_rect_blocks(u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 x1, u32 y1, u32 *lo, u32 *hi);
+/* The blocks (256 bytes each) a rectangle of a buffer really uses, at most max of them into out: how many, or -1 when
+ * there are more or it wraps. quarters: instead the quarters of blocks (64 bytes, block * 4 + 0-3) it fills completely. */
+int gs_rect_blocklist(u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 x1, u32 y1, int quarters, u16 *out, int max);
+extern u32 gs_block_gen[16384];   /* gs_write_gen when the block was last marked written */
 extern u32 gs_clut_gen;
 extern u32 gs_write_gen;   /* bumped on every change of GS memory the cache is told about */
 

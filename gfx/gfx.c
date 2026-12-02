@@ -375,6 +375,7 @@ static void vblank_inner(int field)
     }
     timing_field();
     gs_census_field();
+    { void gs_native_field(void); gs_native_field(); }
     vu1_stats_field();
     capture_begin_frame();
     if (gs_gpu_on) gs_gpu_stats_field();

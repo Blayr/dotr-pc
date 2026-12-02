@@ -1,6 +1,7 @@
 # Lane G: the graphics core (DMA, VIF1, VU1, GIF, GS software renderer, D3D11 window, capture/replay).
 set(GFX_SOURCES
-  gs_mem.c gs.c gs_draw.c gs_display.c gif.c vif1.c vu1.c dma.c capture.c gfx.c display_d3d11.c vu0/vu0.c gs_fast.c gs_par.c gs_thread.c vif_thread.c gpu/gs_gpu.c gpu/fast.c)
+  gs_mem.c gs.c gs_draw.c gs_display.c gif.c vif1.c vu1.c dma.c capture.c gfx.c display_d3d11.c vu0/vu0.c gs_fast.c gs_par.c gs_thread.c vif_thread.c gpu/gs_gpu.c gpu/fast.c
+  native2d.c native3d.c ../render/nr.c ../render/nr_d3d11.c)
 
 add_library(gfx STATIC ${GFX_SOURCES})
 target_include_directories(gfx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -76,7 +77,23 @@ foreach(fe "fast_vs;fast_draw;vs_5_0;vs_main" "fast_ps;fast_draw;ps_5_0;ps_main"
     COMMENT "fxc: gpu/${src}.hlsl (${entry})")
   list(APPEND GPU_SHADER_HEADERS ${GPU_SHADER_DIR}/${out}.h)
 endforeach()
-set_source_files_properties(gpu/gs_gpu.c gpu/fast.c PROPERTIES OBJECT_DEPENDS "${GPU_SHADER_HEADERS}")
+# the native renderer's (render/nr.hlsl): shapes, and models by how many bones a vertex can have
+foreach(v "nr_vs vs vs_main 1" "nr_ps ps ps_main 1" "nr_model1_vs vs vs_model 1" "nr_model2_vs vs vs_model 2"
+          "nr_model5_vs vs vs_model 5" "nr_model_ps ps ps_model 1")
+  separate_arguments(v UNIX_COMMAND "${v}")
+  list(GET v 0 out)
+  list(GET v 1 kind)
+  list(GET v 2 entry)
+  list(GET v 3 ninf)
+  add_custom_command(OUTPUT ${GPU_SHADER_DIR}/${out}.h
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${GPU_SHADER_DIR}
+    COMMAND ${FXC_CMD} -nologo -O3 -DNINF=${ninf} -T ${kind}_5_0 -E ${entry} -Vn g_${out} -Fh ${GPU_SHADER_DIR}/${out}.h
+            ${CMAKE_SOURCE_DIR}/render/nr.hlsl
+    DEPENDS ${CMAKE_SOURCE_DIR}/render/nr.hlsl
+    COMMENT "fxc: render/nr.hlsl (${out})")
+  list(APPEND GPU_SHADER_HEADERS ${GPU_SHADER_DIR}/${out}.h)
+endforeach()
+set_source_files_properties(gpu/gs_gpu.c gpu/fast.c ../render/nr_d3d11.c PROPERTIES OBJECT_DEPENDS "${GPU_SHADER_HEADERS}")
 target_include_directories(gfx PRIVATE ${GPU_SHADER_DIR})
 # SSE2 float maths with no FMA contraction: the VU and GS maths must not change with the optimiser.
 target_compile_options(gfx PRIVATE /arch:SSE2 /clang:-ffp-contract=off -fno-strict-aliasing /Z7)   # /Z7: line info in dotr.pdb for profiles and crash logs

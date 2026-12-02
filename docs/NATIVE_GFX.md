@@ -174,12 +174,47 @@ pixel difference per screen), as the fusion tint was checked.
   60 Hz 1-2% less CPU, but uncapped ~3% fewer fields/s, with the cores at a lower clock (power limit suspected, not
   shown). vf0 is read through a volatile: the compiler folded x * 1.0 and denormals were not flushed.
   Still in the microprogram: 0x0E8, 0x580/0x6D4, the skinned loops of 0x1A4 and 0x274.
-- All of this is still the PS2 pipeline on the CPU, made cheaper: the draw list, texture cache and native 2D of the
-  design below are not started.
-- Next: the GPU step. One command per batch into the GS stream (draw order kept) carrying the raw vertices, the
-  matrices and constants; fast.c uploads them and a vertex shader does the transform, colour, fog and cull. Open
-  points: the dirty rectangle without CPU positions, the PS2's whole-triangle cull and its clipper in the shader,
-  CPU vertices for draws the fast renderer hands to the exact path.
+- All of the above is still the PS2 pipeline on the CPU, made cheaper. What follows is the native renderer.
+
+## The native renderer (DOTR_NATIVE=1, off by default)
+
+`render/` is the portable part: `nr.h` (what to draw: textured triangles in a small drawing state, models with their
+matrices, light and fog; textures by content), `nr.c` (batches, the texture store), and one backend, `nr_d3d11.c` with
+`nr.hlsl`. Another graphics API means another backend file. `gfx/native2d.c` and `gfx/native3d.c` turn what the game
+sends into that. For now both draw into the fast renderer's render targets, so the two can be mixed in one picture.
+
+- **2D** (`native2d.c`): the game's two 2D writers put a marker in front of their registers (gen/rules.json `mod_hooks`
+  "native": A+D register 0x7F, which nothing else uses). It travels through the game's draw lists, so the order against
+  the 3D is the game's. The registers after it are taken together as a shape (sprites, strips, fans, lines, points);
+  a state `nr.h` has no word for goes down the old path.
+- **Models** (`native3d.c`): a VU1 run of draw method 0x030, 0x1A4 or 0x274 is not computed. Its raw vertices and VU
+  memory 0-89 (matrices, light, fog) are copied into a record and a marker takes its place in the stream; the GPU
+  transforms, lights, fogs and clips. Surveyed over every screen: always smooth-shaded strips, 16-bit values, at most 8
+  bones and 5 influences a vertex, always with the clipper. Methods 0x0E8, 0x580 and 0x6D4 still run on the CPU.
+- **Fog per pixel**: the PS2's clipper works fog out again at the points where it cuts a triangle; worked out per vertex
+  and interpolated from behind the camera it tinted the battles' light shafts. Per pixel it matches.
+- **Textures** are decoded from GS memory's CPU copy (`gs_vram`) and kept by content hash. That copy must be what the GPU
+  has: blocks the GPU drew into are marked (exactly the drawn rectangle's, as the game reuses one memory area for
+  off-screen pictures, their depth and textures several times a frame), uploads and copies clear them, and only what is
+  left is read back (none in the steady state of any screen tried).
+- **Off-screen pictures** used as textures are sampled directly.
+
+`DOTR_NATIVE_STATS=<fields>` logs what was drawn natively and each kind of state that was not. Checked by running the
+same input with it off and on and comparing pictures (off: bit-identical to before):
+
+| screens | 2D drawn natively | models | pixels that differ | by |
+|---|---|---|---|---|
+| logos, title, menu, story | 100% | 100% | 0-0.1% | one 5-bit step |
+| campaign map | 100% | 100% | 3% | one step |
+| duel (board scenario, real duel) | 100% settled | 100% | 0.5-1.5% | one step; antialiased lines' edge pixels more (sampled on the line, not up to half a pixel off) |
+| battles 1-3 | 99% | 100% | 20-55% | one step (fog and light rounding; mean under 1 of 255) |
+
+Board, uncapped, three alternating pairs: 176 -> 195 fields/s, CPU over all threads 20.7 -> 14.8 ms a field, VU1 time
+2.9 -> 1.2 ms.
+
+Next: the GPU's own copy of GS memory still gets every texture upload though only the old path reads it; vertices are
+still unpacked into VU memory first (the model files' vertex data is referenced in place and could stay on the GPU);
+then the remaining methods, screen effects, and targets that are not GS memory views at all.
 
 ## Steps
 

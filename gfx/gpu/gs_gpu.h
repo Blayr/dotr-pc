@@ -15,6 +15,10 @@ void gs_gpu_shutdown(void);
 void gs_gpu_load_mem(void);       /* all of GS memory from gs_vram (start, capture replay) */
 void gs_gpu_read_mem(u32 *dst);   /* all of GS memory back to the CPU (checks, captures) */
 int  gs_gpu_read_mem_timeout(u32 *dst, unsigned ms);   /* the same, giving up after ms (crash reports): 1 = read */
+int  gs_gpu_cpu_behind(const u16 *blk, int n, int parts, int touched);   /* blocks gs_vram lacks the GPU's drawing of */
+void gs_gpu_cpu_touch(u32 b);
+void gs_gpu_cpu_has(u32 b, int q);                /* ... has it for quarter q of block b from now on (an upload covered it) */
+int  gs_native_on(void);                          /* native2d.c: DOTR_NATIVE=1 */
 void gs_gpu_sync_cpu(u32 lo, u32 hi);   /* renderer=gpu: blocks lo..hi of gs_vram brought up to the GPU's */
 /* a CLUT load (gs.c clut_load) on the GPU, from its GS memory: the next primitives use the new version */
 void gs_gpu_clut_load(u32 cbp, u32 cpsm, u32 csm, u32 csa, u32 n, u32 cbw, u32 cou, u32 cov, u32 lo, u32 hi);
@@ -67,7 +71,7 @@ int  gs_gpu_picture_read(u32 *rgba, int w, int h);   /* that texture back to the
 
 /* for the fast renderer (fast.c) */
 void gs_gpu_internals(void **dev, void **ctx, void **mem_uav, void **mem_srv, void **clut_srv);
-void gs_gpu_note_mem_write(u32 lo, u32 hi);
+void gs_gpu_note_mem_write(u32 lo, u32 hi, const u16 *blk, int n);
 u32  gs_gpu_clut_serial(void);
 int  gs_gpu_tq_begin(int kind);   /* GPU timestamps (DOTR_GPU_STATS=2) around other work: -1 when off */
 void gs_gpu_tq_end(int i);   /* counts CLUT versions made: a texture key with gs_gpu_clut_slot */

@@ -73,6 +73,7 @@ u32 gif_write(int path, const qword *q, u32 nq)
     u32 n;
     static int depth;
     double t0;
+    gs_native_model_close();   /* (models' vertices being gathered come before this) */
     if (gs_thread_on && !gs_on_worker()) {   /* walk the tags here, queue the words for the worker */
         t0 = gfx_ms_now();
         n = gif_write_inner(front, path, q, nq, 1);

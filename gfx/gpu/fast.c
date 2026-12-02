@@ -20,6 +20,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "fast.h"
+#include "../../render/nr.h"
 #include "gs_gpu.h"
 #include "../gs_fast.h"
 #include "fast_vs.h"
@@ -230,6 +231,8 @@ static void unbind_all(void)
 /* the target's pixels into GS memory */
 static void target_store(ftarget *t)
 {
+    static u16 blk[16384];
+    int nblk;
     if (!t->dirty) return;
     if (t->rx1 <= t->rx0 || t->ry1 <= t->ry0) { t->dirty = 0; return; }   /* nothing inside it was drawn */
     flush_batch();
@@ -249,6 +252,7 @@ static void target_store(ftarget *t)
     unbind_all();
     t->dirty = 0;
     n_store++;
+    nblk = gs_native_on() ? gs_rect_blocklist(t->psm, t->bp, t->bw, (u32)t->rx0, (u32)t->ry0, (u32)t->rx1 - 1, (u32)t->ry1 - 1, 0, blk, 16384) : 0;
     {   /* only the rectangle drawn went to GS memory */
         u32 lo = t->dlo, hi = t->dhi;
         t->rx0 = t->ry0 = 0x7FFFFFFF; t->rx1 = t->ry1 = 0;
@@ -256,7 +260,7 @@ static void target_store(ftarget *t)
     }
     if (TRACE_ON) hw_log(2, "fast: write-back %s target %u/%u psm %02x %dx%d (blocks %u-%u): %s", t->depth ? "z" : "colour", t->bp, t->bw, t->psm, t->w, t->h, t->lo, t->hi, why);
     fast_epoch++;
-    gs_gpu_note_mem_write(t->dlo, t->dhi);
+    gs_gpu_note_mem_write(t->dlo, t->dhi, blk, nblk);
     {   /* textures decoded from those blocks are older now */
         int i;
         for (i = 0; i < NX; i++)
@@ -623,7 +627,7 @@ static void flush_batch(void)
     }
 }
 
-void gs_fast_flush(void) { if (gs_fast_on) flush_batch(); }
+void gs_fast_flush(void) { if (gs_fast_on) { nr_flush(); flush_batch(); } }   /* (one of the two queues is empty) */
 
 /* ---- primitives ------------------------------------------------------------------------------------------------ */
 
@@ -700,6 +704,7 @@ static int resolve(const fast_state *s, u32 tlo, u32 thi, const bstate **out)
     static fast_state last_s;       /* the previous primitive's state, resolved into last_st in epoch last_epoch */
     static u32 last_tag;
     resolve_hit = 0;
+    if (nr_pending()) nr_flush();          /* native shapes queued before this primitive */
     if (last_epoch == fast_epoch &&
         ((gs_fast_state_tag && gs_fast_state_tag == last_tag) || !memcmp(s, &last_s, sizeof *s))) {   /* the same state */
         *out = &res_st;   /* no copy: tens of thousands of primitives a picture share one state */
@@ -1109,12 +1114,107 @@ void gs_fast_pix_end(void)
     if (px_st.prog) flush_batch();
 }
 
+/* ---- the native renderer, into the same targets ----------------------------------------------------------------- */
+
+static ftarget *nt_c, *nt_z;
+
+int gs_fast_native_begin(const fast_state *s, int depth, nr_target *t, float *zscale, u32 *zmax)
+{
+    static u32 k[8];
+    static unsigned epoch = ~0u;
+    u32 n[8] = { s->fbp, s->fbw, s->fpsm, depth ? s->zbp : 0, depth ? s->zpsm : 0, (u32)depth, (u32)s->scy1, 1 };
+    if (!gs_fast_on || s->fbw == 0) return 0;
+    if (nvq) flush_batch();                        /* what was queued before this shape */
+    if (epoch != fast_epoch || memcmp(k, n, sizeof k) || !nt_c || !nt_c->valid) {
+        int h = s->scy1 + 1;
+        nr_flush();                                /* setting targets up may write one back */
+        nt_z = NULL;
+        nt_c = target_get(0, s->fbp, s->fbw, s->fpsm, h);
+        if (nt_c && depth) {
+            nt_z = target_get(1, s->zbp, s->fbw, s->zpsm, nt_c->h);
+            if (nt_z && nt_z->h != nt_c->h) nt_c = target_get(0, s->fbp, s->fbw, s->fpsm, nt_z->h);
+            if (!nt_c || !nt_z || nt_z->h != nt_c->h || !nt_z->used) { nt_c = NULL; return 0; }
+        }
+        if (!nt_c || !nt_c->used) { nt_c = NULL; return 0; }
+        memcpy(k, n, sizeof k);
+        epoch = fast_epoch;
+    }
+    if (nt_c->stale || (nt_z && nt_z->stale)) return 0;
+    memset(t, 0, sizeof *t);
+    t->color = nt_c->rtv; t->depth = nt_z ? nt_z->dsv : NULL; t->w = nt_c->w; t->h = nt_c->h;
+    t->offset = 16.0f; t->scale = 271.0f;          /* fast_draw.hlsl KLO, KDEN */
+    *zscale = zscale_of(s->zpsm); *zmax = zmax_of(s->zpsm);
+    return 1;
+}
+
+/* The texture is a render target with its layout and format (resolve's test, but for the texels used): into st, to be sampled
+ * directly. box: the texels used. 1 yes (with st NULL: only asked), 0 no. */
+int gs_fast_native_source(const fast_state *s, const u32 *box, nr_state *st)
+{
+    int k;
+    for (k = 0; k < NT; k++) {
+        ftarget *r = &tg[k];
+        if (!r->used || r->depth || !r->valid || r->bp != s->tbp || r->bw != s->tbw || r->psm != s->tpsm) continue;
+        if ((s->tpsm != PSMCT32 && s->tpsm != PSMCT24 && s->tpsm != PSMCT16 && s->tpsm != PSMCT16S)) return 0;
+        if (r->bp == s->fbp && r->bw == s->fbw && r->psm == s->fpsm) return 0;
+        if (box[0] + 1 >= (u32)r->w || box[1] + 1 >= (u32)r->h || box[2] > (u32)r->w + 1 || box[3] > (u32)r->h + 1) return 0;
+        /* (box: the corners' own texels, which the far edges lie on but do not sample, and one more each way) */
+        if (r->stale) {   /* GS memory under it was written: only beside what is used? */
+            u32 lo, hi;
+            gs_rect_blocks(r->psm, r->bp, r->bw, box[0], box[1], box[2] < (u32)r->w ? box[2] : (u32)r->w - 1,
+                           box[3] < (u32)r->h ? box[3] : (u32)r->h - 1, &lo, &hi);
+            if (!(hi < r->slo || lo > r->shi)) return 0;
+        }
+        if (st) {
+            st->image = r->srv; st->image_offset = 16.0f; st->image_scale = 271.0f;
+            st->image_five_bit = s->tpsm == PSMCT16 || s->tpsm == PSMCT16S;
+            st->image_alpha = s->tpsm == PSMCT32 ? NR_IMAGE_ALPHA : st->image_five_bit ? NR_IMAGE_ALPHA_BIT : NR_IMAGE_ALPHA_NONE;
+            st->image_a0 = (int32_t)s->ta0; st->image_a1 = (int32_t)s->ta1; st->image_black0 = (int32_t)s->aem;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+void gs_fast_native_mark(int x0, int y0, int x1, int y1, int depth_write)
+{
+    nt_c->dirty = 1;
+    target_mark(nt_c, x0, y0, x1, y1);
+    if (nt_z && depth_write) { nt_z->dirty = 1; target_mark(nt_z, x0, y0, x1, y1); }
+}
+
+/* 1 when a target holds pixels for one of those blocks that GS memory lacks: exactly the blocks its drawn rectangle is in */
+int gs_fast_holds_newer(const u16 *blk, int n)
+{
+    static struct { u32 bp, bw, psm; int rx0, ry0, rx1, ry1; u8 in[2048]; } m[NT];
+    static u16 list[16384];
+    int i, k;
+    for (i = 0; i < NT; i++) {
+        const ftarget *t = &tg[i];
+        if (!t->used || !t->dirty || t->rx1 <= t->rx0 || t->ry1 <= t->ry0) continue;
+        for (k = 0; k < n && (blk[k] < t->dlo || blk[k] > t->dhi); k++) ;
+        if (k == n) continue;
+        if (m[i].bp != t->bp || m[i].bw != t->bw || m[i].psm != t->psm || m[i].rx0 != t->rx0 || m[i].ry0 != t->ry0 ||
+            m[i].rx1 != t->rx1 || m[i].ry1 != t->ry1) {
+            int nl = gs_rect_blocklist(t->psm, t->bp, t->bw, (u32)t->rx0, (u32)t->ry0, (u32)t->rx1 - 1, (u32)t->ry1 - 1, 0, list, 16384);
+            if (nl < 0) return 1;
+            m[i].bp = t->bp; m[i].bw = t->bw; m[i].psm = t->psm;
+            m[i].rx0 = t->rx0; m[i].ry0 = t->ry0; m[i].rx1 = t->rx1; m[i].ry1 = t->ry1;
+            memset(m[i].in, 0, sizeof m[i].in);
+            while (nl--) m[i].in[list[nl] >> 3] |= (u8)(1 << (list[nl] & 7));
+        }
+        for (; k < n; k++) if (m[i].in[blk[k] >> 3] & 1 << (blk[k] & 7)) return 1;
+    }
+    return 0;
+}
+
 /* ---- GS memory used by others ---------------------------------------------------------------------------------- */
 
 void gs_fast_mem_read(u32 lo, u32 hi)
 {
     int i;
     if (!gs_fast_on) return;
+    nr_flush();
     why = "something reads GS memory";
     for (i = 0; i < NT; i++)
         if (tg[i].used && tg[i].dirty && !(tg[i].dhi < lo || tg[i].dlo > hi)) target_store(&tg[i]);
@@ -1124,6 +1224,7 @@ void gs_fast_mem_write(u32 lo, u32 hi)
 {
     int i;
     if (!gs_fast_on) return;
+    nr_flush();
     why = "something writes GS memory";
     fast_epoch++;
     if (TRACE_ON)
@@ -1151,6 +1252,7 @@ void gs_fast_mem_reset(void)
 {
     int i;
     if (!gs_fast_on) return;
+    nr_flush();
     fast_epoch++;
     nvq = 0;
     for (i = 0; i < NT; i++) if (tg[i].used) { tg[i].valid = 0; tg[i].dirty = 0; }
@@ -1162,6 +1264,7 @@ void gs_fast_mem_reset(void)
 void gs_fast_shutdown(void)
 {
     int i;
+    nr_shutdown();
     for (i = 0; i < NT; i++) target_free(&tg[i]);
     for (i = 0; i < NX; i++) {
         RELEASE(tx[i].srv, ID3D11ShaderResourceView); RELEASE(tx[i].uav, ID3D11UnorderedAccessView);
@@ -1238,6 +1341,8 @@ int gs_fast_init(void)
     memset(tg, 0, sizeof tg);
     memset(tx, 0, sizeof tx);
     gs_fast_on = 1;
+    if (gs_native_on())
+        hw_log(2, nr_init(nr_d3d11_backend(dev, ctx)) ? "gfx: the native renderer draws the 2D it can (DOTR_NATIVE)" : "gfx: the native renderer could not start");
     return 1;
 fail:
     hw_log(1, "gpu: the fast renderer could not start; the exact GPU renderer draws");

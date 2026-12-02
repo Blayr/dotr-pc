@@ -342,13 +342,15 @@ fail:
     return 0;
 }
 
-/* blocks the GPU wrote that gs_vram does not have yet (gs_gpu_sync_cpu) */
+/* blocks the GPU wrote that gs_vram does not have yet (gs_gpu_sync_cpu); a bit for each quarter (64 bytes: a row of
+ * the format's columns), as uploads of 16-colour palettes fill one, and CTOUCH when an upload wrote some of it since */
+#define CTOUCH 16
 static u8 cstale[16384];
 
 static void mark_stale(u32 lo, u32 hi)
 {
     if (hi > 16383) hi = 16383;
-    if (lo <= hi) memset(cstale + lo, 1, hi - lo + 1);
+    if (lo <= hi) memset(cstale + lo, 15, hi - lo + 1);
 }
 
 void gs_gpu_load_mem(void)
@@ -651,8 +653,8 @@ void gs_gpu_sync_cpu(u32 lo, u32 hi)
         u32 e;
         D3D11_BOX box;
         D3D11_MAPPED_SUBRESOURCE m;
-        if (!cstale[b]) continue;
-        for (e = b; e + 1 <= hi && cstale[e + 1]; e++) ;
+        if (!(cstale[b] & 15)) continue;
+        for (e = b; e + 1 <= hi && (cstale[e + 1] & 15); e++) ;
         gs_gpu_flush();
         box.left = b * 256; box.right = (e + 1) * 256; box.top = 0; box.bottom = 1; box.front = 0; box.back = 1;
         ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)mem_stage, 0, b * 256, 0, 0, (ID3D11Resource *)mem, 0, &box);
@@ -661,9 +663,23 @@ void gs_gpu_sync_cpu(u32 lo, u32 hi)
             ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)mem_stage, 0);
         }
         memset(cstale + b, 0, e - b + 1);
+        if (gs_native_on()) gs_mark_written(b, e);   /* native2d.c's textures of it are older */
         b = e;
     }
 }
+
+/* How many of those blocks gs_vram lacks something of that the GPU drew there. parts: the quarters that count; touched:
+ * not where an upload wrote some of the block since. */
+int gs_gpu_cpu_behind(const u16 *blk, int n, int parts, int touched)
+{
+    int i, k = 0;
+    for (i = 0; i < n; i++) if (cstale[blk[i]] & parts && !(touched && cstale[blk[i]] & CTOUCH)) k++;
+    return k || touched ? k : gs_fast_holds_newer(blk, n) ? n : 0;
+}
+
+/* the CPU wrote quarter q of block b (an upload that covers it): nothing the GPU drew there is left */
+void gs_gpu_cpu_has(u32 b, int q) { cstale[b & 16383] &= (u8)~(1 << q); }
+void gs_gpu_cpu_touch(u32 b) { cstale[b & 16383] |= CTOUCH; }   /* ... some of it */
 
 void gs_gpu_read_mem(u32 *dst)
 {
@@ -765,7 +781,13 @@ void gs_gpu_copy(u32 sbp, u32 sbw, u32 spsm, u32 ssax, u32 ssay, u32 dbp, u32 db
     gs_fast_writer = "local copy";
     gs_fast_mem_write(dlo, dhi);
     mark_dirty(dlo, dhi);
-    mark_stale(dlo, dhi);
+    {
+        static u16 blk[16384];
+        int nb = dsax + rrw > 2048 || dsay + rrh > 2048 ? 0 :
+                 gs_rect_blocklist(dpsm, dbp, dbw, dsax, dsay, dsax + rrw - 1, dsay + rrh - 1, 0, blk, 16384);
+        if (nb <= 0) mark_stale(dlo, dhi);
+        else while (nb--) cstale[blk[nb]] = 15;
+    }
     memset(&k, 0, sizeof k);
     k.sbp = sbp; k.sbw = sbw; k.spsm = spsm; k.ssax = ssax; k.ssay = ssay; k.dbp = dbp; k.dbw = dbw; k.dpsm = dpsm;
     k.dsax = dsax; k.dsay = dsay; k.dir = dir; k.rrw = rrw; k.rrh = rrh;
@@ -929,11 +951,12 @@ void gs_gpu_internals(void **d, void **c, void **muav, void **msrv, void **csrv)
 }
 
 /* GS memory blocks lo..hi were written by the fast renderer (a render target written back): what the exact path
- * keeps about them (texture copy, CPU copy, the last CLUT load's source) is out of date */
-void gs_gpu_note_mem_write(u32 lo, u32 hi)
+ * keeps about them (texture copy, CPU copy, the last CLUT load's source) is out of date. blk: which of them exactly */
+void gs_gpu_note_mem_write(u32 lo, u32 hi, const u16 *blk, int n)
 {
     mark_dirty(lo, hi);
-    mark_stale(lo, hi);
+    if (n <= 0) mark_stale(lo, hi);
+    else while (n--) cstale[blk[n]] = 15;
 }
 
 /* DOTR_GPU_STATS=2: GPU timestamps around the fast renderer's work too (kind 0 draws, 3 copies); -1 when off */

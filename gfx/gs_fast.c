@@ -36,6 +36,7 @@ static u32 tc_lru;
 static u32 tc_lo = 0xFFFFFFFFu, tc_hi;  /* union of the entries' ranges, for a quick reject */
 u32 gs_clut_gen = 1;
 u32 gs_write_gen;
+u32 gs_block_gen[16384];
 u32 gs_tex_decodes, gs_tex_invalidations;   /* counters for gfxbench */
 
 static void tc_bounds(void)
@@ -52,7 +53,9 @@ static void tc_bounds(void)
 void gs_mark_written(u32 blk_lo, u32 blk_hi)
 {
     int i, any = 0;
+    u32 b;
     gs_write_gen++;
+    for (b = blk_lo; b <= blk_hi && b < 16384; b++) gs_block_gen[b] = gs_write_gen;
     if (blk_hi < tc_lo || blk_lo > tc_hi) return;
     for (i = 0; i < TC_ENTRIES; i++)
         if (tc[i].used && !(blk_hi < tc[i].blk_lo || blk_lo > tc[i].blk_hi)) { tc[i].used = 0; any = 1; gs_tex_invalidations++; }
@@ -65,6 +68,7 @@ void gs_invalidate_all(void)
 {
     int i;
     gs_write_gen++;
+    for (i = 0; i < 16384; i++) gs_block_gen[i] = gs_write_gen;
     gs_state_reset();
     for (i = 0; i < TC_ENTRIES; i++) tc[i].used = 0;
     tc_bounds();
@@ -143,6 +147,26 @@ static const block_layout *layout_of(u32 psm)
     for (y = 0; y < l->bh; y++)
         for (x = 0; x < l->bw; x++) l->off[y * l->bw + x] = unit_addr(psm, 0, 1, x, y) - a0;
     return l;
+}
+
+int gs_rect_blocklist(u32 psm, u32 bp, u32 bw, u32 x0, u32 y0, u32 x1, u32 y1, int quarters, u16 *out, int max)
+{
+    const block_layout *l = layout_of(psm);
+    u32 w = l->bw, h = l->bh, per = w * h, x, y;
+    int n = 0;
+    if (quarters) {
+        if (psm == PSMCT24 || psm == PSMZ24 || psm == PSMT8H || psm == PSMT4HL || psm == PSMT4HH) return 0;
+        h /= 4; per /= 4;
+        x0 = (x0 + w - 1) / w; y0 = (y0 + h - 1) / h; x1 = (x1 + 1) / w; y1 = (y1 + 1) / h;       /* one past */
+        if (x1 <= x0 || y1 <= y0) return 0;
+        x1--; y1--;
+    } else { x0 /= w; y0 /= h; x1 /= w; y1 /= h; }
+    for (y = y0; y <= y1; y++)
+        for (x = x0; x <= x1; x++) {
+            if (n == max) return -1;
+            out[n++] = (u16)((unit_addr(psm, bp, bw, x * w, y * h) / per) & (quarters ? 65535 : 16383));
+        }
+    return n;
 }
 
 /* raw value of the unit at address a (the read side of gs_read_pixel, without the address math) */

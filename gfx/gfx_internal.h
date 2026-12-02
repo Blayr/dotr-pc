@@ -219,6 +219,9 @@ typedef struct vif1_state {
 
 extern vif1_state vif1;
 
+int  gs_native_model_run(u32 method);   /* native3d.c (DOTR_NATIVE=1): a VU1 run as a model for the GPU */
+void gs_native_model_close(void);
+
 void vif1_reset(void);
 void vif1_write(const u32 *words, u32 n);
 

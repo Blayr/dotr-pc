@@ -1462,6 +1462,17 @@ static draw_env *state_env(void)
     return &cached;
 }
 
+/* native2d.c: the drawing state as the registers have it; NULL when the fast renderer is not the one drawing */
+const fast_state *gs_native_state(void)
+{
+    draw_env *e;
+    if (gfx_no_draw || !gs_fast_on || !gs_gpu_only) return NULL;
+    if (census_on > 0) return NULL;
+    e = state_env();
+    if (e->tme && (tt_dump || tt_repl)) return NULL;
+    return fast_state_cur(e);
+}
+
 /* A GIF run's triangles in one state (gs.c gs_packed_412), drawn by the fast renderer in one go: v the vertices,
  * idx three indices per triangle. 1: done; 0: the caller kicks them one at a time as before. */
 int gs_draw_tri_run(const gs_vertex *v, int nv, const u16 *idx, int ntri)
