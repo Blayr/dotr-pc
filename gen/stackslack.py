@@ -4,9 +4,11 @@ Metrowerks lays every EE stack frame out in 16-byte steps, so a local struct or 
 callee has slack behind it: GGet_ModelPosZSign's 12-byte Vec3 gets 16 bytes written into it (arg1[3] = 1.0f),
 SzFade_Draw_Pipe's 0x28-byte packet gets 8 bytes past its end (ExAssignAlpha). Harmless on the PS2; on x86 it
 overwrites the next local or the return address. Every local array, and every local struct/union whose address is
-taken, is wrapped with 16 bytes of tail slack and 16-byte alignment:
-    T name[N];   ->   struct { T v[N]; u8 slack_[16]; } __attribute__((aligned(16))) name__s;
-and the function's later uses of `name` become `name__s.v`.
+taken, is wrapped with tail slack and 16-byte alignment:
+    T name[N];   ->   struct { T v[N]; u8 slack_[32]; } __attribute__((aligned(16))) name__s;
+(32 bytes: ExAssignAlpha, ExAssignTexture and ExAssignClamp set four 8-byte values behind a packet's vertices, and some
+packets are declared without them) and the function's later uses of `name` become `name__s.v`. When a macro of the file uses the name (the battle modules' UV1(x, y) set
+pkt's fields), so that it cannot be renamed there, the renaming is a macro too, up to the function's end.
 
 A local struct the function copies out whole (`*dest = name;`) while setting only some of its fields starts at zero:
 its other bytes went out as x86 stack garbage (SzDuel_PackDeck's padding byte, lSzView_CalcLook's w). The EE copies
@@ -43,8 +45,9 @@ def wrap(t, functions, aggregate):
     """functions: [(name, header, body_start, body_end, static)]; aggregate(type) -> True for struct/union types.
     Returns (text, locals wrapped)."""
     edits = []          # (start, end, replacement) on t
+    undefs = []
     n = 0
-    # names a #define body uses can't be renamed in the function (the macro expands there): those stay as they are
+    # names a #define body uses can't be renamed in the text (the macro expands there): renamed by a macro of their own
     in_macros = set(re.findall(r'\w+', ' '.join(
         m.group(0) for m in re.finditer(r'(?m)^[ \t]*#[ \t]*define\b(?:[^\n]*\\\n)*[^\n]*', t))))
     for fname, h, b0, b1, st in functions:
@@ -52,7 +55,10 @@ def wrap(t, functions, aggregate):
         for m in (DECL_MARK if MARK else DECL).finditer(body):
             ind, ty, name, arr, init = m.group(1), m.group(2).strip(), m.group(3), m.group(4), m.group('init')
             first = ty.split()[0]
-            if first in KEYWORDS or name in KEYWORDS or ty in ('return',) or name in in_macros: continue
+            if first in KEYWORDS or name in KEYWORDS or ty in ('return',): continue
+            macro = name in in_macros
+            if macro and name == 'v': continue        # the wrappers' own member
+            if macro and re.search(r'(\.|->)\s*%s\b' % re.escape(name), body): continue     # a member of that name too
             # a member of a struct/union defined inside the function is not a local
             depth, k = 0, m.start() - 1
             while k >= 0:
@@ -72,7 +78,7 @@ def wrap(t, functions, aggregate):
                     re.search(r'\b(%s)\s*\([^;]*$' % '|'.join(map(re.escape, COPY_SINKS)), body[body.rfind(';', 0, p) + 1:p])
                     for p in uses):
                 zero = True                                   # handed to a function that copies it whole
-            if not arr and not any(body[max(0, p - 1)] == '&' or body[max(0, p - 2):p].rstrip().endswith('&')
+            if not arr and not macro and not any(body[max(0, p - 1)] == '&' or body[max(0, p - 2):p].rstrip().endswith('&')
                                    for p in uses):
                 if zero:                                      # a struct whose address is never taken
                     edits.append((b0 + m.end() - 1, b0 + m.end() - 1, ' = { 0 }'))
@@ -84,14 +90,21 @@ def wrap(t, functions, aggregate):
             elif zero:
                 init_s = ' = { { 0 } }'
                 zeroed[0] += 1
-            decl = '%sstruct { %s v%s; u8 slack_[16]; } __attribute__((aligned(16))) %s__s%s;' % (
+            decl = '%sstruct { %s v%s; u8 slack_[32]; } __attribute__((aligned(16))) %s__s%s;' % (
                 ind, ty, arr, name, init_s)
             if MARK:
-                decl += ' __builtin_memset(%s__s.slack_, 0xA5, 16);' % name
+                decl += ' __builtin_memset(%s__s.slack_, 0xA5, 32);' % name
+            if macro:
+                decl += '\n#define %s %s__s.v\n' % (name, name)
+                undefs.append((b1, name))
             edits.append((b0 + m.start(), b0 + m.end(), decl))
+            if macro:
+                n += 1
+                continue
             for p in uses:
                 edits.append((b0 + p, b0 + p + len(name), '%s__s.v' % name))
             n += 1
+    edits += [(e, e, '\n#undef %s\n' % nm) for e, nm in undefs]
     edits.sort()
     out, last = [], 0
     for s, e, r in edits:

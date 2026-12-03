@@ -19,6 +19,102 @@
  ],
  "source_patches": [
   {
+   "file": "mod_b151.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_00208870(func_0020F290((s32)ctx), -1, 1, o98, oA0)",
+   "new": "func_00208870(func_0020F290((s32)ctx), -1, 1, (void *)((u8 *)&pk + 0x40), (void *)((u8 *)&pk + 0x48))"
+  },
+  {
+   "file": "mod_b216.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_00208870(func_0020F290((s32)ctx), -1, 1, oA8, oB0)",
+   "new": "func_00208870(func_0020F290((s32)ctx), -1, 1, (void *)((u8 *)&pk + 0x40), (void *)((u8 *)&pk + 0x48))"
+  },
+  {
+   "file": "mod_b711.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_00208870(func_0020F290((s32)ctx), -1, 1, oA8, oB0)",
+   "new": "func_00208870(func_0020F290((s32)ctx), -1, 1, (void *)((u8 *)&pk + 0x40), (void *)((u8 *)&pk + 0x48))"
+  },
+  {
+   "file": "mod_b768.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_00208870(func_0020F290((s32)ctx), -1, 1, oA8, oB0)",
+   "new": "func_00208870(func_0020F290((s32)ctx), -1, 1, (void *)((u8 *)&pk + 0x40), (void *)((u8 *)&pk + 0x48))"
+  },
+  {
+   "file": "mod_b453.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_00208870(func_0020F290(buf), -1, 1, a, b)",
+   "new": "func_00208870(func_0020F290(buf), -1, 1, (void *)((u8 *)&pk + 0x40), (void *)((u8 *)&pk + 0x48))"
+  },
+  {
+   "file": "mod_b256.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_001F7060(func_001F53A0(), 0, a, b)",
+   "new": "func_001F7060(func_001F53A0(), 0, (void *)((u8 *)o->pkt + 0x40), (void *)((u8 *)o->pkt + 0x48))"
+  },
+  {
+   "file": "mod_b287.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_001F7060(func_001F53A0(), 0, a, b)",
+   "new": "func_001F7060(func_001F53A0(), 0, (void *)((u8 *)o->pkt + 0x40), (void *)((u8 *)o->pkt + 0x48))"
+  },
+  {
+   "file": "mod_b492.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_001F7060(func_001F53A0(), 0, a, b)",
+   "new": "func_001F7060(func_001F53A0(), 0, (void *)((u8 *)o->pkt + 0x40), (void *)((u8 *)o->pkt + 0x48))"
+  },
+  {
+   "file": "mod_b152.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_001F7060(func_001F53A0(), 0, b1.o98, oA0)",
+   "new": "func_001F7060(func_001F53A0(), 0, (void *)((u8 *)g->pk1 + 0x40), (void *)((u8 *)g->pk1 + 0x48))"
+  },
+  {
+   "file": "mod_b296.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_001F7070(1, &a, b, 0, b296_01E01FD0)",
+   "new": "func_001F7070(1, (void *)((u8 *)&spr + 0x40), (void *)((u8 *)&spr + 0x48), 0, b296_01E01FD0)"
+  },
+  {
+   "file": "mod_b389.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_001F7070(1, &a, b, 0, b389_01E02160)",
+   "new": "func_001F7070(1, (void *)((u8 *)&spr + 0x40), (void *)((u8 *)&spr + 0x48), 0, b389_01E02160)"
+  },
+  {
+   "file": "mod_b440.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_001F7070(1, &a, b, 0, b440_01E01EE0)",
+   "new": "func_001F7070(1, (void *)((u8 *)&spr + 0x40), (void *)((u8 *)&spr + 0x48), 0, b440_01E01EE0)"
+  },
+  {
+   "file": "mod_b766.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_001F7070(1, &a, b, 0, b766_01E02B40)",
+   "new": "func_001F7070(1, (void *)((u8 *)&spr + 0x40), (void *)((u8 *)&spr + 0x48), 0, b766_01E02B40)"
+  },
+  {
+   "file": "mod_b848.c",
+   "why": "the packet's TEX0 and TEX1 are two locals of their own in the decompiled C, behind the packet on the PS2's stack and somewhere else here: the effect's picture of the screen was drawn with a left-over texture (found by the native renderer's checks). Written into the packet",
+   "old": "func_001F70A0(spr->image, 1, &pre, post, b848_01E02190, b848_01E02240)",
+   "new": "func_001F70A0(spr->image, 1, (void *)((u8 *)&pkt + 0x78), (void *)((u8 *)&pkt + 0x80), b848_01E02190, b848_01E02240)"
+  },
+  {
+   "file": "mod_b152.c",
+   "why": "room for TEX1 and CLAMP behind the packet (see above)",
+   "old": "u8 o98[8];",
+   "new": "u8 o98[8 + 32];"
+  },
+  {
+   "file": "battle_szmodel.c",
+   "why": "SzModel_ShotTextureWithFunc_Pipe: SzModel_DrawWithFunc_Pipe copies a whole packet (0x58 bytes) to info.data, 8 more than the struct has behind it",
+   "old": "    Bits_001EFDC0 bits;\n} Info_001EFDC0;",
+   "new": "    Bits_001EFDC0 bits;\n    u64 clamp_;\n} Info_001EFDC0;"
+  },
+  {
    "file": "game_szmsg.c",
    "why": "64-bit EE registers as s64 through a function pointer: on x86 each s64 takes two stack slots and SzMsg_DrawRect_Pipe (s32 x, y) reads garbage; the values are 32-bit coordinates",
    "old": "typedef s32 (*Draw_001FE660)(s32, s32, s64, s64, Rect_001FE660 *, s32);",
