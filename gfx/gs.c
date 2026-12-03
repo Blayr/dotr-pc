@@ -4,6 +4,7 @@
 #include "gfx_internal.h"
 #include "gs_fast.h"
 #include "gpu/gs_gpu.h"
+#include "native.h"
 
 gs_state gs;
 static int gs_trace(void);
@@ -20,8 +21,7 @@ void gs_reset(void)
 
 /* ---- CLUT ------------------------------------------------------------------------------------------ */
 
-/* With the native renderer the CPU's CLUT is the one that counts (gs_vram is kept current for it); the GPU gets it when
- * a draw of the old path is to use it. Loading the same unchanged entries again is nothing. */
+/* With the native renderer: from gs_vram. Loading the same unchanged entries again is nothing. */
 static void clut_load_cpu(u32 cpsm, u32 cbp, u32 csa, u32 n, int ct16)
 {
     static struct { u32 cbp, cpsm, csa, n, gen; } last[32];
@@ -30,10 +30,7 @@ static void clut_load_cpu(u32 cpsm, u32 cbp, u32 csa, u32 n, int ct16)
     u16 blk[8];
     int nb = gs_rect_blocklist(cpsm, cbp, 1, 0, 0, n == 256 ? 15 : 7, n == 256 ? 15 : 1, 0, blk, 8), k, t;
     const u16 *off;
-    if (nb > 0 && gs_gpu_cpu_behind(blk, nb, n == 16 ? 1 : 15, 0)) {
-        for (k = 0; k < nb; k++) gs_gpu_sync_cpu(blk[k], blk[k]);
-        gs_mark_written(blk[0], blk[0]);
-    }
+    if (nb > 0) nat_cpu_read(blk, nb);
     for (k = 0; k < nb; k++) if ((s32)(gs_block_gen[blk[k]] - g) > 0 || !k) g = gs_block_gen[blk[k]];
     if (last[slot].n == n && last[slot].cbp == cbp && last[slot].cpsm == cpsm && last[slot].csa == csa && last[slot].gen == g) return;
     if (n == 256) memset(last, 0, sizeof last);               /* it replaces what the small ones brought */
@@ -61,7 +58,6 @@ static void clut_load_cpu(u32 cpsm, u32 cbp, u32 csa, u32 n, int ct16)
         }
     }
     gs_clut_gen++;
-    gs_gpu_clut_later();
 }
 
 static void clut_load(u64 tex0)
@@ -78,12 +74,11 @@ static void clut_load(u64 tex0)
         if (csm == 0) gs_rect_blocks(ct16 ? cpsm : PSMCT32, cbp, 1, 0, 0, 15, 15, &lo, &hi);
         else { lo = 0; hi = 16383; }
         gs_sync_blocks(lo, hi);
-        /* the GPU loads its own copy from GS memory as it has it (no read-back to the CPU) */
-        if (gs_gpu_only && gs_native_on() && csm == 0) {
-            clut_load_cpu(ct16 ? cpsm : PSMCT32, cbp, csa, n, ct16);
-            return;
+        if (gs_nat) {
+            if (csm == 0) { clut_load_cpu(ct16 ? cpsm : PSMCT32, cbp, csa, n, ct16); return; }
+            nat_cpu_read_range(lo, hi);
         }
-        if (gs_gpu_on)
+        if (gs_gpu_on)   /* the GPU loads its own copy from GS memory as it has it (no read-back to the CPU) */
             gs_gpu_clut_load(cbp, cpsm, csm, csa, n, BITS(gs.texclut, 0, 6), BITS(gs.texclut, 6, 6),
                              BITS(gs.texclut, 12, 10), lo, hi);
     }
@@ -496,54 +491,26 @@ static int owns_blocks(const rect_list *l)
     return l->k[0] == PSMT8 + 1 || l->k[0] == PSMT4 + 1 || l->k[5] * l->k[6] <= 256;
 }
 
-/* renderer=gpu with native2d.c: gs_vram holds what was just written to the rectangle, whatever the GPU drew there before */
-static void cpu_has_lists(const rect_list *l)
-{
-    int i, q;
-    if (owns_blocks(l)) {
-        for (i = 0; i < l->nblks; i++) for (q = 0; q < 4; q++) gs_gpu_cpu_has(l->blks[i], q);
-        return;
-    }
-    for (i = 0; i < l->nquarts; i++) gs_gpu_cpu_has(l->quarts[i] >> 2, l->quarts[i] & 3);
-    for (i = 0; i < l->nblks; i++) gs_gpu_cpu_touch(l->blks[i]);
-}
-
 void gs_write_hwreg(const u32 *words, u32 nwords)
 {
     u32 rrw = BITS(gs.trxreg, 0, 12), l0 = gs.trx_y * rrw + gs.trx_x, partial0 = gs.trx_partial[0];
     int active = gs.trx_active, partial_bytes0 = gs.trx_partial_bytes;
-    static const rect_list *l;     /* the running transfer's; later: it stays in gs_vram for now */
-    static int later;
-    static u32 lo, hi;
-    if (active && l0 == 0 && partial_bytes0 == 0 && nwords) {
-        if (l && later) gs_gpu_upload_later(lo, hi, l->blks, l->nblks);   /* one that was never finished */
-        l = NULL; later = 0;
-        if (gs_gpu_only && gs_native_on()) {
-            u32 dbp = BITS(gs.bitbltbuf, 32, 14), dbw = BITS(gs.bitbltbuf, 48, 6), dpsm = BITS(gs.bitbltbuf, 56, 6);
-            u32 dsax = BITS(gs.trxpos, 32, 11), dsay = BITS(gs.trxpos, 48, 11), rrh = BITS(gs.trxreg, 32, 12);
-            l = rect_lists(dpsm, dbp, dbw, dsax, dsay, rrw, rrh);
-            if (l) {
-                gs_rect_blocks(dpsm, dbp, dbw, dsax, dsay, dsax + rrw - 1, dsay + rrh - 1, &lo, &hi);
-                later = gs_gpu_upload_begin(lo, hi, l->blks, l->nblks, l->quarts, l->nquarts) || owns_blocks(l);
-                if (later && (u64)nwords * 32 >= (u64)rrw * rrh * (u32)gs_psm_bpp(dpsm) &&
-                    gs_store_rect(dpsm, l->blks, dsax, dsay, rrw, rrh, words)) {   /* all of it is here */
-                    gs.trx_active = 0; gs.trx_x = 0; gs.trx_y = rrh;
-                    trx_changed = 1;
-                    cpu_has_lists(l);
-                    gs_gpu_upload_later(lo, hi, l->blks, l->nblks);
-                    l = NULL; later = 0;
-                    return;
-                }
+    if (gs_nat && active && l0 == 0 && partial_bytes0 == 0 && nwords) {      /* a transfer begins: its blocks are gs_vram's */
+        u32 dbp = BITS(gs.bitbltbuf, 32, 14), dbw = BITS(gs.bitbltbuf, 48, 6), dpsm = BITS(gs.bitbltbuf, 56, 6);
+        u32 dsax = BITS(gs.trxpos, 32, 11), dsay = BITS(gs.trxpos, 48, 11), rrh = BITS(gs.trxreg, 32, 12);
+        const rect_list *l = rect_lists(dpsm, dbp, dbw, dsax, dsay, rrw, rrh);
+        gs_sync_blocks(0, 16383);
+        if (l) {
+            nat_upload(l->blks, l->nblks, l->quarts, l->nquarts, owns_blocks(l));
+            if ((u64)nwords * 32 >= (u64)rrw * rrh * (u32)gs_psm_bpp(dpsm) && gs_store_rect(dpsm, l->blks, dsax, dsay, rrw, rrh, words)) {
+                gs.trx_active = 0; gs.trx_x = 0; gs.trx_y = rrh;             /* all of it is here */
+                trx_changed = 1;
+                return;
             }
-        }
+        } else { nat_cpu_read_range(0, 16383); nat_reset(); }                /* it wraps round */
     }
     hwreg_cpu(words, nwords);
-    if (gs_gpu_on && active && !later) hwreg_gpu(words, nwords, l0, partial0, partial_bytes0);
-    if (active && !gs.trx_active && l) {
-        cpu_has_lists(l);
-        if (later) gs_gpu_upload_later(lo, hi, l->blks, l->nblks);
-        l = NULL; later = 0;
-    }
+    if (gs_gpu_on && active) hwreg_gpu(words, nwords, l0, partial0, partial_bytes0);
 }
 
 static void trx_local_to_local(void)
@@ -555,21 +522,16 @@ static void trx_local_to_local(void)
     u32 dsax = BITS(gs.trxpos, 32, 11), dsay = BITS(gs.trxpos, 48, 11), dir = BITS(gs.trxpos, 59, 2);
     u32 rrw = BITS(gs.trxreg, 0, 12), rrh = BITS(gs.trxreg, 32, 12);
     u32 x, y;
-    const rect_list *follow = NULL;
-    int later = 0;
-    u32 lo = 0, hi = 0;
-    if (gs_gpu_only && gs_native_on() && rrw && rrh && ssax + rrw <= 2048 && ssay + rrh <= 2048) {
-        /* native2d.c: gs_vram does the copy too when it holds the source (textures moved about) */
-        const rect_list *from = rect_lists(spsm, sbp, sbw, ssax, ssay, rrw, rrh);
-        if (from && !gs_gpu_cpu_behind(from->blks, from->nblks, 15, 0)) follow = rect_lists(dpsm, dbp, dbw, dsax, dsay, rrw, rrh);
-        if (follow == from) follow = NULL;
-        if (follow) {
-            gs_rect_blocks(dpsm, dbp, dbw, dsax, dsay, dsax + rrw - 1, dsay + rrh - 1, &lo, &hi);
-            later = gs_gpu_upload_begin(lo, hi, follow->blks, follow->nblks, follow->quarts, follow->nquarts) || owns_blocks(follow);
-        }
+    if (gs_nat && rrw && rrh) {
+        const rect_list *from = rect_lists(spsm, sbp, sbw, ssax, ssay, rrw, rrh), *to;
+        if (from && !dir && nat_copy(sbp, sbw, spsm, ssax, ssay, dbp, dbw, dpsm, dsax, dsay, rrw, rrh)) return;
+        if (from) nat_cpu_read(from->blks, from->nblks);
+        to = from ? rect_lists(dpsm, dbp, dbw, dsax, dsay, rrw, rrh) : NULL;
+        if (to) nat_upload(to->blks, to->nblks, to->quarts, to->nquarts, owns_blocks(to));
+        else { nat_cpu_read_range(0, 16383); nat_reset(); }
     }
-    if (!later) gs_gpu_copy(sbp, sbw, spsm, ssax, ssay, dbp, dbw, dpsm, dsax, dsay, dir, rrw, rrh);
-    if (gs_gpu_only && !follow) return;   /* renderer=gpu: GS memory is the GPU's (gs_vram is brought back when read) */
+    gs_gpu_copy(sbp, sbw, spsm, ssax, ssay, dbp, dbw, dpsm, dsax, dsay, dir, rrw, rrh);
+    if (gs_gpu_only) return;   /* renderer=gpu: GS memory is the GPU's (gs_vram is brought back when read) */
     for (y = 0; y < rrh; y++) {
         u32 yy = (dir & 2) ? rrh - 1 - y : y;
         for (x = 0; x < rrw; x++) {
@@ -578,14 +540,13 @@ static void trx_local_to_local(void)
             gs_write_pixel(dpsm, dbp, dbw, (dsax + xx) & 2047, (dsay + yy) & 2047, v);
         }
     }
-    if (follow) cpu_has_lists(follow);
-    if (later) gs_gpu_upload_later(lo, hi, follow->blks, follow->nblks);
 }
 
 void gs_local_to_host(u32 dst_addr, u32 qwc)
 {
     gs_flush();
     if (gs_gpu_only) gs_gpu_read_mem(gs_vram);
+    if (gs_nat) nat_cpu_read_range(0, 16383);
     u32 sbp = BITS(gs.bitbltbuf, 0, 14), sbw = BITS(gs.bitbltbuf, 16, 6), spsm = BITS(gs.bitbltbuf, 24, 6);
     u32 ssax = BITS(gs.trxpos, 0, 11), ssay = BITS(gs.trxpos, 16, 11);
     u32 rrw = BITS(gs.trxreg, 0, 12), rrh = BITS(gs.trxreg, 32, 12);

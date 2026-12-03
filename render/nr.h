@@ -15,13 +15,16 @@ typedef struct nr_vertex {
     float x, y, z;
     float r, g, b, a;
     float u, v, q;          /* texels / q (q = 1: plain texel coordinates) */
+    float fog;              /* with nr_state's fog: how much of the colour stays, of 255 */
 } nr_vertex;
 
 enum { NR_BLEND_NONE,       /* the source */
        NR_BLEND_ALPHA,      /* source * a + target * (1 - a) */
        NR_BLEND_ADD,        /* source * a + target */
        NR_BLEND_SCALE,      /* source * a */
-       NR_BLEND_SUB };      /* target - source * a */
+       NR_BLEND_SUB,        /* target - source * a */
+       NR_BLEND_DIFF,       /* (source - target) * a */
+       NR_BLENDS };
 enum { NR_DEPTH_OFF, NR_DEPTH_ALWAYS, NR_DEPTH_GEQUAL, NR_DEPTH_GREATER };
 enum { NR_WRAP_REPEAT, NR_WRAP_CLAMP, NR_WRAP_REGION_CLAMP, NR_WRAP_REGION_REPEAT };
 enum { NR_TEX_MODULATE, NR_TEX_DECAL };
@@ -34,8 +37,8 @@ typedef struct nr_state {       /* compared with memcmp: cleared before it is fi
     int32_t blend, depth, depth_write;
     int32_t alpha_test;         /* 1: only pixels with alpha > alpha_ref */
     int32_t alpha_ref;
-    void *image;                /* instead of tex: what was drawn into another target, the backend's own object */
-    float image_offset, image_scale;           /* ... as nr_target's */
+    void *image;                /* instead of tex: a colour target (nr_backend target_create) */
+    int32_t image_w, image_page;               /* its width; texels past it are those that many rows further down, from the left */
     int32_t image_five_bit, image_alpha, image_a0, image_a1, image_black0;   /* image_black0: black has alpha 0, not image_a0 */
     int32_t tex_w, tex_h;       /* the size coordinates wrap at (powers of 2) */
     int32_t keep_rgb, keep_alpha;              /* the target's channels left as they are */
@@ -43,17 +46,34 @@ typedef struct nr_state {       /* compared with memcmp: cleared before it is fi
     int32_t linear, tex_func, tex_alpha;   /* tex_alpha: the texture's alpha counts */
     int32_t wrap_u, wrap_v, min_u, max_u, min_v, max_v;
     int32_t x0, y0, x1, y1;     /* scissor, exclusive ends */
-    int32_t fog;                /* models: mixed with the fog colour by the vertices' fog (255: none) */
+    int32_t fog;                /* mixed with the fog colour by the vertices' fog, or a model's (255: none) */
     float fog_rgb[3];
     int32_t five_bit;           /* the target keeps 5 bits a channel */
     uint32_t dither[2];         /* 4x4 signed 4-bit offsets with five_bit, row by row (0: none) */
 } nr_state;
 
 typedef struct nr_target {      /* compared with memcmp */
-    void *color, *depth;        /* the backend's own objects */
+    void *color, *depth;        /* what target_create gave, of the same size; depth may be NULL */
     int32_t w, h;
-    float offset, scale;        /* the target holds (value + offset) / scale */
 } nr_target;
+
+/* The TV picture: up to two pictures laid over each other as the PS2's video output merges them. Places and sizes in
+ * video clock units; mag: units per pixel of the buffer. */
+typedef struct nr_circuit {
+    void *image;                /* a colour target, NULL: this one is off */
+    int32_t bx, by;             /* the buffer pixel at its top left */
+    int32_t dx, dy, magh, magv, dw, dh;
+    int32_t five_bit, opaque;   /* the buffer keeps 5 bits a channel; it has no alpha (counts as 128) */
+} nr_circuit;
+typedef struct nr_show {
+    nr_circuit c[2];
+    int32_t ref;                /* whose top left is the picture's */
+    int32_t half_rows;          /* each buffer row shows on two lines */
+    int32_t fixed_alpha, alpha; /* the first over the second by alpha / 255, not by its own alpha */
+    int32_t back_only;          /* the second is the background colour alone */
+    uint32_t background;        /* r in the low byte */
+    int32_t w, h;
+} nr_show;
 
 /* A model's strips, transformed and lit on the GPU. A vertex: its texture coordinates (1 / 4096 of the texture), then
  * 1, 2 or NR_MAX_INF nr_influences: its place and normal in a bone's space and how much that bone counts. */
@@ -84,12 +104,24 @@ typedef struct nr_backend {
     int (*draw)(const nr_target *t, const nr_state *s, void *tex, const nr_vertex *v, int n);   /* a triangle list */
     int (*model)(const nr_target *t, const nr_state *s, void *tex, const nr_model *m, int ninf, const void *v, int nv,
                  const uint16_t *idx, int ni);      /* indexed triangles */
+    /* Targets: colour (8 bits a channel and what blending needs beyond) or depth (0-1, a float). */
+    void *(*target_create)(int w, int h, int depth);
+    void (*target_free)(void *t);
+    void (*target_write)(void *t, int x, int y, int w, int h, const void *px);     /* rgba words, or floats (depth) */
+    int (*target_read)(void *t, void *px, int five_bit, unsigned ms);              /* all of it, as target_write takes it; five_bit: as such
+                                                                                      a target keeps it. Waits for the GPU, at most ms; 1: done */
+    void (*target_copy)(void *dst, int dx, int dy, void *src, int x, int y, int w, int h);  /* (the same kind; depth: from 0, 0 to 0, 0) */
+    void *(*show)(const nr_show *s);                           /* the TV picture, as the window wants it; NULL: failed */
+    int (*show_read)(uint32_t *rgba, int w, int h);            /* the last one made */
+    void *(*device)(void);                                     /* the API's device, for the window */
     void (*shutdown)(void);
 } nr_backend;
 
 int  nr_init(const nr_backend *b);
 void nr_shutdown(void);
 int  nr_on(void);
+const nr_backend *nr_be(void);          /* the one running, or NULL. Flush before its target calls. */
+void nr_frame(void);                    /* a frame began: which textures are in use */
 
 /* A texture by its content: the same key gives the texture made before. nr_tex_find: NULL when there is none yet. */
 typedef struct nr_texkey { uint64_t hash; int32_t w, h; } nr_texkey;
@@ -106,9 +138,9 @@ void nr_flush(void);
 void nr_draw_model(const nr_target *t, const nr_state *s, const nr_model *m, int ninf, const void *v, int nv,
                    const uint16_t *idx, int ni);
 
-typedef struct nr_counts { unsigned long long models, model_tris, tris, draws, tex_made, tex_found; } nr_counts;
+typedef struct nr_counts { unsigned long long models, model_tris, tris, draws, tex_made, tex_found, tex_bytes; } nr_counts;   /* tex_bytes: kept now */
 extern nr_counts nr_stats;
 
-const nr_backend *nr_d3d11_backend(void *device, void *context);   /* nr_d3d11.c */
+const nr_backend *nr_d3d11_backend(void);   /* nr_d3d11.c: with a device of its own; NULL: none that can */
 
 #endif

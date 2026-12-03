@@ -2,7 +2,7 @@
  *
  * The game has one VU1 program (docs/NATIVE_GFX.md). Its draw methods (0x030, 0x1A4, 0x0E8, 0x274, 0x580, 0x6D4) take batches of raw strip
  * vertices (places and normals in bones' spaces) and the matrices, light and fog in VU memory 0-89, and write GS
- * vertices. With DOTR_NATIVE=1 such a run is not computed: here, on the thread that runs VU1, its raw vertices and
+ * vertices. With the native renderer such a run is not computed: here, on the thread that runs VU1, its raw vertices and
  * constants are copied into a model record (runs with the same constants and nothing between them share one), and a
  * marker goes into the GIF stream in its place: A+D register 0x7F, NR_MODEL_MARK, with the record's number. The order
  * against the rest of the drawing stays the game's. The thread that processes the GS takes the record at the marker
@@ -15,10 +15,7 @@
 #include <windows.h>
 #include "gfx_internal.h"
 #include "gs_fast.h"
-#include "gpu/fast.h"
-#include "gpu/gs_gpu.h"
 #include "native.h"
-#include "../render/nr.h"
 
 #define CONST_QW 90                /* VU memory the runs share: 0 method, 4- matrices, 60-65 light, 68-71 view, 82-89 fog */
 #define NREC 1024
@@ -94,7 +91,7 @@ int gs_native_model_run(u32 m)
     record *r;
     u8 *out;
     if (!method(m, &clips, &height, &point)) return 0;
-    if (!gs_native_on() || !nr_on() || !gs_gpu_only || !gs_fast_on || gfx_no_draw) return 0;
+    if (!gs_nat || gfx_no_draw) return 0;
     memcpy(&w90, vu1.mem + 90 * 16, 4);
     if (clips && !(w90 & 0xFFFF)) return 0;              /* without its clipper it drops the triangles instead */
     prim = ((u32)qw(in)[1] >> 15) & 0x7FF;
@@ -204,16 +201,16 @@ void gs_native_model(u32 n)
     nr_target tg;
     float uv[4], zscale;
     u32 box[4], zmax;
-    int from_target, clips, height, point;
+    nat_dest dst;
+    int clips, height, point;
     if (!r->busy) return;
     method((u32)r->method, &clips, &height, &point);
     s = gs_native_state();
     if (s && r->ni >= 3) {
         uv[0] = (float)r->smin / 4096.0f * (float)(1 << s->tw); uv[2] = (float)r->smax / 4096.0f * (float)(1 << s->tw);
         uv[1] = (float)r->tmin / 4096.0f * (float)(1 << s->th); uv[3] = (float)r->tmax / 4096.0f * (float)(1 << s->th);
-        if (!gs_native_state_of(s, c->tex0, uv, box, &st, &from_target, 1)) gs_native_count(1, NULL);
-        else if (!gs_fast_native_begin(s, st.depth != NR_DEPTH_OFF, &tg, &zscale, &zmax)) gs_native_count(1, "target");
-        else if (from_target && !gs_fast_native_source(s, box, &st)) gs_native_count(1, "texture drawn by the GPU");
+        if (!nat_begin(s, s->zte && (s->ztst >= 2 || !s->zmsk), &dst, &tg, &zscale, &zmax)) gs_native_count(1, "target");
+        else if (!gs_native_state_of(s, c->tex0, uv, box, &st, 1)) gs_native_count(1, NULL);
         else {
             if (st.x1 > tg.w) st.x1 = tg.w;
             if (st.y1 > tg.h) st.y1 = tg.h;
@@ -230,8 +227,8 @@ void gs_native_model(u32 n)
             mc.point_light = point;
             memcpy(mc.point_colour, MQ(84), 16); memcpy(mc.point_place, MQ(85), 16);
             if (st.x0 < st.x1 && st.y0 < st.y1) {
+                nat_draws(&dst, &st, st.x0, st.y0, st.x1, st.y1, 0, 0);
                 nr_draw_model(&tg, &st, &mc, r->ninf, r->v, r->nv, r->idx, r->ni);
-                gs_fast_native_mark(st.x0, st.y0, st.x1, st.y1, st.depth_write);
             }
             gs_native_count(0, NULL);
             gs_native_methods[height ? 0 : point ? 1 : 2]++;

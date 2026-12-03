@@ -11,7 +11,7 @@
 - `--shots K`: draw, and save the displayed picture every K fields as `shots\frame_NNNNN.bmp` next to the exe.
 - `--wav file`: record the sound.
 - `--selftest`, `--rc-check`: the windowless checks (see BUILDING.md).
-- `DotR-PC.ini` next to the exe: `renderer=gpu|exact`, `gpu_stepping=direct|exact`, `iso=<path>`, `saves=<folder>`.
+- `DotR-PC.ini` next to the exe: `renderer=fast|native|accurate|exact`, `gpu_stepping=direct|exact`, `iso=<path>`, `saves=<folder>`.
 
 Exit codes: 0 fine, 1 a start-up problem, 3 crash, 4 hang (headless), 5-7 bot-duel stops (below), 8 a pad-script
 timeout.

@@ -5,7 +5,7 @@
 cbuffer nrc : register(b0)
 {
     float2 size;                 // the target, pixels
-    float  offset, scale;        // it holds (value + offset) / scale
+    int2   pad_size;
     int    textured, linear_, tex_func, tex_alpha;
     int    wrap_u, wrap_v, blend, alpha_test;
     int    min_u, max_u, min_v, max_v;
@@ -13,22 +13,28 @@ cbuffer nrc : register(b0)
     uint   dither0, dither1;
     int    tw, th, set_alpha, image_five_bit;
     int    use_image, image_alpha, image_a0, image_a1;
-    int    image_black0; float image_offset, image_scale; int fog_on;
+    int    image_black0, fog_on, image_w, image_page;
     float3 fog_rgb; int pad0;
 };
 
 Texture2D<uint4> tex : register(t0);
-Texture2D<float4> image : register(t1);     // instead: another target's picture, (value + image_offset) / image_scale
+Texture2D<float4> image : register(t1);     // instead: a target's picture
 
-struct VIn  { float3 pos : POSITION; float4 col : COLOR; float3 uvq : TEXCOORD; };
-struct VOut { float4 pos : SV_Position; noperspective float4 col : COLOR; noperspective float3 uvq : TEXCOORD; };
+// A colour target (R16G16B16A16_UNORM) holds (value + OFFSET) / SCALE: clamped at 255 as the PS2 does, with room below 0
+// for what truncation takes off a blend on average (shade). Alpha: / 255. nr_d3d11.c reads and writes them so too.
+static const float OFFSET = 16.0f, SCALE = 271.0f;
+
+int3 five_bits(float3 v) { return min((int3)floor((clamp(v, 0.0f, 255.0f) + 4.0f) / 8.0f), 31) << 3; }   // as such a target keeps it
+
+struct VIn  { float3 pos : POSITION; float4 col : COLOR; float3 uvq : TEXCOORD; float fog : FOG; };
+struct VOut { float4 pos : SV_Position; noperspective float4 col : COLOR; noperspective float3 uvq : TEXCOORD; noperspective float fog : FOG; };
 
 VOut vs_main(VIn i)
 {
     VOut o;
     // pixel (x, y) is sampled at (x, y): half a pixel on, where the rasterizer samples
     o.pos = float4((i.pos.x + 0.5f) / size.x * 2.0f - 1.0f, 1.0f - (i.pos.y + 0.5f) / size.y * 2.0f, i.pos.z, 1.0f);
-    o.col = i.col; o.uvq = i.uvq;
+    o.col = i.col; o.uvq = i.uvq; o.fog = i.fog;
     return o;
 }
 
@@ -44,10 +50,11 @@ int4 texel(int x, int y)
 {
     int3 p = int3(wrapc(x, tw, wrap_u, min_u, max_u), wrapc(y, th, wrap_v, min_v, max_v), 0);
     if (!use_image) return (int4)tex.Load(p);
+    if (p.x >= image_w) { p.y += p.x / image_w * image_page; p.x %= image_w; }   // as the PS2's memory goes on
     float4 v = image.Load(p);
-    int3 c = (int3)clamp(round(v.rgb * image_scale - image_offset), 0.0f, 255.0f);
+    float3 s = v.rgb * SCALE - OFFSET;
+    int3 c = image_five_bit ? five_bits(s) : (int3)clamp(round(s), 0.0f, 255.0f);
     int a = (int)round(v.a * 255.0f);
-    if (image_five_bit) c = min((c + 4) >> 3, 31) << 3;
     if (image_alpha != 0)
         a = (image_alpha == 1 && a >= 128) ? image_a1 : (image_black0 && !any(c)) ? 0 : image_a0;
     return int4(c, a);
@@ -96,20 +103,21 @@ POut shade(float4 col, float2 uv, float fog, int x, int y)
     } else if (blend == 2) { s = (float3)((c.rgb * c.a) >> 7); keep = 1.0f; }
     else if (blend == 3) s = (float3)min((c.rgb * c.a) >> 7, 255);
     else if (blend == 4) { s = (float3)((c.rgb * c.a) >> 7); keep = 1.0f; }   // the hardware subtracts it
+    else if (blend == 5) { s = s * k; keep = -k; }                      // the hardware takes k * target off
     if (five_bit) {
         int d = (dither0 | dither1) ? dither(x, y) : 0;
         if (blend == 0 || blend == 3) s = (float3)(clamp((int3)s + d, 0, 255) & 0xF8);
         else s += blend == 4 ? 3.5f - (float)d : (float)d - 3.5f;   // blended by the hardware: the dither, and what truncation takes on average
     }
     if (set_alpha) c.a |= 0x80;
-    o.c0 = float4((s + offset * (1.0f - keep)) / scale, (float)(c.a & 0xFF) / 255.0f);
-    o.c1 = float4(0, 0, 0, blend == 1 ? k : 0.0f);
+    o.c0 = float4((s + OFFSET * (1.0f - keep)) / SCALE, (float)(c.a & 0xFF) / 255.0f);
+    o.c1 = float4(0, 0, 0, blend == 1 || blend == 5 ? k : 0.0f);
     return o;
 }
 
 POut ps_main(VOut i)
 {
-    return shade(i.col, i.uvq.xy / (i.uvq.z == 0.0f ? 1.0f : i.uvq.z), 255.0f, (int)i.pos.x, (int)i.pos.y);
+    return shade(i.col, i.uvq.xy / (i.uvq.z == 0.0f ? 1.0f : i.uvq.z), i.fog + 1.0f / 512.0f, (int)i.pos.x, (int)i.pos.y);
 }
 
 // ---- models: nr_model's constants, and per vertex up to NINF bones' shares of its place and normal ------------------
@@ -192,3 +200,55 @@ POut ps_model(MOut i)
     float f = max(min(i.fog.x, fog_max) + min(i.fog.y, 0.0f), 0.0f);
     return shade(i.col, i.uv, f + 1.0f / 512.0f, (int)i.pos.x, (int)i.pos.y);
 }
+
+// ---- the TV picture (nr_show): two buffers laid over each other, and depth pictures put into a depth target ----------
+
+float4 vs_full(uint id : SV_VertexID) : SV_Position      // one triangle over the whole target
+{
+    float2 p = float2((id << 1) & 2, id & 2);
+    return float4(p.x * 2.0f - 1.0f, 1.0f - p.y * 2.0f, 0.0f, 1.0f);
+}
+
+struct circ { int4 a, b, c; };           // a: on, bx, by, five_bit; b: dx, dy, magh, magv; c: dw, dh, opaque
+cbuffer showc : register(b2)
+{
+    circ c0, c1;
+    int  ref1, half_rows, fixed_alpha, alpha_;
+    int  back_only; int3 back;
+};
+Texture2D<float4> show0 : register(t2);
+Texture2D<float4> show1 : register(t3);
+
+bool circ_pixel(circ c, circ r, Texture2D<float4> t, int2 p, out int4 v)
+{
+    int2 q = p * r.b.zw + r.b.xy - c.b.xy;
+    float4 f;
+    v = 0;
+    if (!c.a.x || any(q < 0)) return false;
+    q /= c.b.zw;
+    if (any(q >= c.c.xy / c.b.zw)) return false;
+    if (half_rows) q.y >>= 1;
+    f = t.Load(int3((c.a.yz + q) & 2047, 0));
+    v.rgb = c.a.w ? five_bits(f.rgb * SCALE - OFFSET) : (int3)clamp(round(f.rgb * SCALE - OFFSET), 0.0f, 255.0f);
+    v.a = (int)round(f.a * 255.0f);
+    if (c.a.w) v.a = v.a >= 128 ? 128 : 0;
+    if (c.c.z) v.a = 128;
+    return true;
+}
+
+float4 ps_show(float4 pos : SV_Position) : SV_Target
+{
+    int4 p1, p2;
+    circ r = c0;
+    if (ref1) r = c1;
+    bool h1 = circ_pixel(c0, r, show0, (int2)pos.xy, p1), h2 = circ_pixel(c1, r, show1, (int2)pos.xy, p2);
+    if (back_only || !h2) p2.rgb = back;
+    if (h1) {
+        int a = fixed_alpha ? alpha_ : min(p1.a * 2, 255);
+        if (a < 255) { int3 v = p1.rgb * a + p2.rgb * (255 - a); p1.rgb = (v + 1 + (v >> 8)) >> 8; }
+    } else p1.rgb = p2.rgb;
+    return float4((float3)p1.rgb / 255.0f, 1.0f);
+}
+
+Texture2D<float> depth_in : register(t4);
+float ps_depth(float4 pos : SV_Position) : SV_Depth { return depth_in.Load(int3(pos.xy, 0)); }

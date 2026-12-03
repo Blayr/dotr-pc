@@ -42,7 +42,7 @@ int rt_first_mode(int mode)
     return g_debug_menu ? -1 : mode;
 }
 
-/* DotR-PC.ini "mod_<name>=1" (an optional mod, mods/README.md: DOTR_MOD_<NAME>), "renderer=fast|accurate|exact" (default fast; gpu = accurate), "window=maximized|fullscreen", "gpu_stepping=direct|exact", "saves=<folder>" and "profile=1" become DOTR_RENDERER /
+/* DotR-PC.ini "mod_<name>=1" (an optional mod, mods/README.md: DOTR_MOD_<NAME>), "renderer=fast|native|accurate|exact" (default fast; gpu = accurate), "window=maximized|fullscreen", "gpu_stepping=direct|exact", "saves=<folder>" and "profile=1" become DOTR_RENDERER /
  * DOTR_GPU_STEPPING (for gfx_init), DOTR_SAVES (runtime/memcard.c) and DOTR_PROFILE (runtime/prof.c); an environment
  * variable already set wins */
 static void ini_to_env(void)

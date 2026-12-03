@@ -9,6 +9,7 @@
 #include "gs_par.h"
 #include "gpu/gs_gpu.h"
 #include "gpu/fast.h"
+#include "native.h"
 
 #define BITS(v, lo, n) ((u32)(((v) >> (lo)) & ((1ull << (n)) - 1)))
 
@@ -1289,7 +1290,7 @@ static void fast_state_of(const draw_env *e, fast_state *f)
     f->tbp = e->tbp; f->tbw = e->tbw; f->tpsm = e->tpsm; f->tw = e->tw; f->th = e->th; f->tcc = e->tcc; f->tfx = e->tfx;
     f->cpsm = e->cpsm; f->csa = e->csa;
     f->wms = e->wms; f->wmt = e->wmt; f->minu = e->minu; f->maxu = e->maxu; f->minv = e->minv; f->maxv = e->maxv;
-    f->mmag = e->mmag; f->min_lin = (e->mmin == 1 || e->mmin == 4 || e->mmin == 5); f->mxl = e->mxl; f->lcm = e->lcm;
+    f->mmag = e->mmag; f->min_lin = (e->mmin == 1 || e->mmin == 4 || e->mmin == 5); f->mmin = e->mmin; f->mxl = e->mxl; f->lcm = e->lcm;
     f->lodk = e->lodk;
     f->ta0 = e->ta0; f->ta1 = e->ta1; f->aem = e->aem; f->fogr = e->fogr; f->fogg = e->fogg; f->fogb = e->fogb;
 }
@@ -1462,14 +1463,12 @@ static draw_env *state_env(void)
     return &cached;
 }
 
-/* native2d.c: the drawing state as the registers have it; NULL when the fast renderer is not the one drawing */
+/* native2d.c: the drawing state as the registers have it; NULL when this is not to be drawn natively */
 const fast_state *gs_native_state(void)
 {
     draw_env *e;
-    if (gfx_no_draw || !gs_fast_on || !gs_gpu_only) return NULL;
-    if (census_on > 0) return NULL;
+    if (gfx_no_draw || !gs_nat) return NULL;
     e = state_env();
-    if (e->tme && (tt_dump || tt_repl)) return NULL;
     return fast_state_cur(e);
 }
 
@@ -1496,6 +1495,17 @@ void gs_draw_prim(const gs_vertex *v, int n)
     u32 type = (u32)(gs.prim & 7);
     if (census_on < 0) census_on = getenv("DOTR_GS_CENSUS") ? atoi(getenv("DOTR_GS_CENSUS")) : 0;
     if (census_on > 0) census_add(type, gs_gpu_only ? 2 : (type != 7 && gs_par_threads() > 1) ? 1 : 0);
+    if (gs_nat) {
+        u32 lo[2], hi[2], tlo = 1, thi = 0;
+        int nr = 0;
+        draw_env *ne;
+        if (gs_native_prim(v)) return;
+        ne = state_env();                    /* the CPU draws it, into gs_vram */
+        if (ne->tme) tex_range(ne, &tlo, &thi);
+        prim_ranges(ne, v, type == 0 ? 1 : (type <= 2 || type == 6) ? 2 : 3, 0, lo, hi, &nr);
+        if (!nr) return;
+        nat_cpu_draw(tlo, thi, lo, hi, nr);
+    }
     {   /* the set-up from the registers, again only when one of them got a new value (gs_state_gen); the buffer tables
          * are looked up each time (a lookup elsewhere may retire them) */
         draw_env cached_dummy, *cp = state_env();

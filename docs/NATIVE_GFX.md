@@ -176,56 +176,67 @@ pixel difference per screen), as the fusion tint was checked.
   Still in the microprogram: 0x0E8, 0x580/0x6D4, the skinned loops of 0x1A4 and 0x274.
 - All of the above is still the PS2 pipeline on the CPU, made cheaper. What follows is the native renderer.
 
-## The native renderer (DOTR_NATIVE=1, off by default)
+## The native renderer (renderer=native, or DOTR_NATIVE=1; off by default)
 
-`render/` is the portable part: `nr.h` (what to draw: textured triangles in a small drawing state, models with their
-matrices, light and fog; textures by content), `nr.c` (batches, the texture store), and one backend, `nr_d3d11.c` with
-`nr.hlsl`. Another graphics API means another backend file. `gfx/native2d.c` and `gfx/native3d.c` turn what the game
-sends into that. For now both draw into the fast renderer's render targets, so the two can be mixed in one picture.
+A renderer of its own: the emulating GPU renderers (`gfx/gpu/`) are not started. `render/` is the portable part: `nr.h`
+(what to draw: textured triangles in a small drawing state, models with their matrices, light and fog; textures by content;
+targets; the TV picture), `nr.c` (batches, the texture store) and one backend, `nr_d3d11.c` with `nr.hlsl`. Another graphics
+API means another backend file. It needs what Direct3D 10 hardware has (feature level 10.0, shader model 4;
+`DOTR_NATIVE_LEVEL=10` asks for just that), where the emulating ones need rasterizer ordered views and double-precision shaders.
 
-- **2D** (`native2d.c`): the game's two 2D writers put a marker in front of their registers (gen/rules.json `mod_hooks`
+- **2D** (`gfx/native2d.c`): the game's two 2D writers put a marker in front of their registers (gen/rules.json `mod_hooks`
   "native": A+D register 0x7F, which nothing else uses). It travels through the game's draw lists, so the order against
-  the 3D is the game's. The registers after it are taken together as a shape (sprites, strips, fans, lines, points);
-  a state `nr.h` has no word for goes down the old path.
-- **Models** (`native3d.c`): A VU1 run of any of its six draw methods is not computed. Its raw vertices and VU
+  the 3D is the game's. The registers after it are taken together as a shape (sprites, strips, fans, lines, points). What
+  comes without a marker (the library's clears) is taken a primitive at a time.
+- **Models** (`gfx/native3d.c`): a VU1 run of any of its six draw methods is not computed. Its raw vertices and VU
   memory 0-89 (matrices, light, fog) are copied into a record and a marker takes its place in the stream; the GPU
-  transforms, lights, fogs and clips. Surveyed over every screen: always smooth-shaded strips, 16-bit values, at most 8
-  bones, always with the clipper; up to 5 influences a vertex at first sight, more in some battles (7 are drawn natively). 0x0E8 and 0x274 add the
-  height fog, 0x580 and 0x6D4 a point light (the stone circle's flash). Nothing of the VU1 program runs any more after its
-  start-up (`DOTR_VU1_STATS`: 0 programs on every screen).
-  Wide check: battles 13-330 (286 animations, mean 7.0 ms a frame), no model refused; after the limit went to 7, battles
-  13-120 ran no VU1 program after start-up. Still heavy: Rhaimundos of the Red Sword (51 ms average), Larvae Moth (36,
-  41 without), Petit Moth (26). Gaia The Fierce Knight has one frame of about half a second, native or not: open.
-- **Fog per pixel**: the PS2's clipper works fog out again at the points where it cuts a triangle; worked out per vertex
-  and interpolated from behind the camera it tinted the battles' light shafts. Per pixel it matches.
-- **Textures** are decoded from GS memory's CPU copy (`gs_vram`) and kept by content hash. That copy must be what the GPU
-  has: blocks the GPU drew into are marked (exactly the drawn rectangle's, as the game reuses one memory area for
-  off-screen pictures, their depth and textures several times a frame), uploads and copies clear them, and only what is
-  left is read back (none in the steady state of any screen tried).
-- **Off-screen pictures** used as textures are sampled directly.
+  transforms, lights, fogs and clips. Always smooth-shaded strips, 16-bit values, at most 8 bones, up to 7 influences a
+  vertex. 0x0E8 and 0x274 add the height fog, 0x580 and 0x6D4 a point light (the stone circle's flash). Nothing of the VU1
+  program runs any more after its start-up (`DOTR_VU1_STATS`). Fog is per pixel: the PS2's clipper works it out again where
+  it cuts a triangle; interpolated from behind the camera it tinted the battles' light shafts.
+- **Memory** (`gfx/native_mem.c`): the game says where it draws and what it samples by address in the GS's 4 MB. That memory
+  is `gs_vram`, plain CPU memory, where uploads go; what is drawn goes into targets of the renderer's own, one for each
+  buffer the game uses. For every 256-byte block one of them has the newest contents, and a version says whether a target's
+  pixels there still count. Pixels cross over only when the other side needs them: a target is loaded where it is drawn
+  into or sampled out of date (not under the game's clears), `gs_vram` is read back where it is read. In the steady state
+  of every screen neither happens, and in the battles almost never.
+- **Textures** are decoded from `gs_vram` and kept by content hash (per block, hashed again only when written), up to 128 MB
+  or what the last two frames used. Pictures drawn before are sampled from their target, past the right edge too (the PS2's
+  memory goes on in the next page row: the shaking and zooming effects sample a little beside the picture).
+- **The TV picture** is one draw that lays the displayed targets over each other.
+- **What it has no word for** goes to the exact CPU renderer, into `gs_vram` (`nat_cpu_draw`): destination alpha tests, alpha
+  tests that keep some writes, real mipmaps, masks of part of a channel, blends by the target's alpha. Nothing in the 681
+  battle animations, menus, campaign or duels tried needs it.
 
-`DOTR_NATIVE_STATS=<fields>` logs what was drawn natively and each kind of state that was not. Checked by running the
-same input with it off and on and comparing pictures (off: bit-identical to before):
+Tools: `DOTR_NATIVE_STATS=<fields>` (what was drawn, the loads and read-backs, each kind of state not handled),
+`DOTR_NATIVE_TRACE=1` (each crossing and who needed it), `DOTR_NATIVE_DUMP=<from>-<to>` (every 2D shape of those fields).
 
-| screens | 2D drawn natively | models | pixels that differ | by |
-|---|---|---|---|---|
-| logos, title, menu, story | 100% | 100% | 0-0.1% | one 5-bit step |
-| campaign map | 100% | 100% | 3% | one step |
-| duel (board scenario, real duel) | 100% settled | 100% | 0.5-1.5% | one step; antialiased lines' edge pixels more (sampled on the line, not up to half a pixel off) |
-| battles 1-3 | 99% | 100% | 20-55% | one step (fog and light rounding; mean under 1 of 255) |
+Checked by running the same input with it off and on and comparing pictures:
 
-GS memory on the GPU only gets what is still needed there: an upload stays in `gs_vram` (blocks marked in `gbehind`) and
-is sent when the GPU is to read or partly overwrite those blocks (`gs_gpu_need`); palettes are loaded on the CPU and
-sent when a draw of the old path wants one. Textures are hashed per GS memory block, again only when it was written,
-and decoded a block at a time.
+| screens | pixels that differ | by |
+|---|---|---|
+| logos, title, menu, story | 0-0.1% | one 5-bit step |
+| campaign, dialogue | 2-3% | one step |
+| duel board | 0.5-1.5% | one step; antialiased lines' edge pixels more (sampled on the line, not up to half a pixel off) |
+| slot machine | 9% (45% in its fade) | one step |
+| battles | 20-55% | one step (fog and light rounding; mean under 1 of 255) |
 
-Speed, off -> on (Steam Deck, uncapped): board scenario CPU over all threads 20.7 -> 11.4 ms a field (VU1 2.9 -> 1.2,
-GS thread 6.2 -> 2.8), about 130-175 -> 248 fields/s; battle sweep 1-12,
-mean frame 12.3 -> 7.1 ms.
+Speed (Steam Deck, uncapped): board scenario about 127 fields/s emulated, 245 native; CPU over all threads 21.8 -> 11.4 ms a
+field. All 681 battle animations: median frame 7.3 ms (the emulating renderer's sweep: 22 ms).
 
-Next: vertices are still unpacked into VU memory first (the model files' vertex data is referenced in place and could
-stay on the GPU); then screen effects, and targets that are not GS memory
-views at all. The game thread is the slowest one now.
+## Effects that were wrong in every renderer (found by this one's checks)
+
+The battle modules' effects build their packets on the stack, and some are declared smaller than what is stored in them:
+the library puts blend, texture (two words) and clamp behind the vertices. The PS2's stack had the room.
+
+- `gen/stackslack.py` pads such locals, but skipped those whose name a macro of the file uses: 428 packets in 110 modules.
+  Their blend mode was whatever another local left there (Larvae Moth's silk: lines in random blends, most of them slow).
+  Now renamed by a macro of their own, and the padding is 32 bytes (a clamp fell past 16: Robotic Knight).
+- 14 modules have the packet's texture words as two separate locals in the decompiled C, right behind the packet on the
+  PS2 and elsewhere on the PC: the effect drew a left-over texture instead of the picture of the screen (Robotic Knight turning
+  to glass). `gen/rules.json` source_patches.
+
+The battle sweep's defender has no model, so what asks for its picture gets none (TEX0 0): the sweep's doing, not the game's.
 
 ## Steps
 
@@ -240,16 +251,18 @@ views at all. The game thread is the slowest one now.
 4. Screen effects (blur, soft focus, frame to texture) as render-to-texture passes, when a screen uses them.
 5. Retire the VU1 and GS emulation for what the native path covers.
 
-## Where this stopped (2 December 2026), and later ideas
+## Where it stands (2 December 2026), and later ideas
 
-Steps 1-3 and the battles are done behind `DOTR_NATIVE=1`, off by default. Put off for another day, in this order:
+All steps are done behind `renderer=native`, off by default. Put off for another day:
 
-1. Render targets of the native renderer's own instead of views of GS memory (step 5's last part). The next two need it.
-2. Higher internal resolution, as a setting: the picture is still 640x448, scaled up.
-3. 60 fps or more at the same game speed: the game steps once per frame, so draw pictures between two steps by
+1. Higher internal resolution, as a setting: the picture is still 640x448, scaled up. The targets are the renderer's own now; what is
+   left is a scale in `nr.h`'s targets, the shaders' places and offsets, and scaled copies where pixels cross to `gs_vram`.
+2. 60 fps or more at the same game speed: the game steps once per frame, so draw pictures between two steps by
    interpolating the models' matrices and the camera (about one game step of delay; match models between steps, do not
    blend across camera cuts). Not tried.
-4. HD textures: not looked into; textures are already kept by a hash of their content, which could name replacements.
+3. HD textures: not looked into; textures are already kept by a hash of their content, which could name replacements.
+4. Vertices are still unpacked into VU memory first; the model files' data is referenced in place and could stay on the GPU.
 
-Open: the half-second frame in Gaia The Fierce Knight's battle (native or not); the slow battles listed above; play
-testing by hand before native becomes the default; weak PCs not tried.
+Open: Rhaimundos of the Red Sword's battle (39 ms average on the Deck: about 140 million blended pixels a frame, the GPU's limit);
+the half-second frame in Gaia The Fierce Knight's battle; play testing by hand before native becomes the default; weak PCs
+not tried.

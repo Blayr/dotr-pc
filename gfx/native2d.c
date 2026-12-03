@@ -1,22 +1,21 @@
-/* native2d.c - the game's 2D shapes to the native renderer (render/nr.h), while the 3D is still the emulated GS.
+/* native2d.c - the game's 2D shapes to the native renderer (render/nr.h).
  *
- * With DOTR_NATIVE=1 the game's two 2D primitive writers (ExSortPrim_Pipe, ExSortNode_Pipe: gen/rules.json mod_hooks
- * "native") put a marker in front of the registers they send: A+D register 0x7F, its value NR_MARK | how many
- * registers follow. The marker travels through the game's draw lists and the queues like everything else, so the
- * order against the 3D stays the game's. Here (on the thread that processes the GS) the registers after a marker are
- * taken together: the shape they describe is drawn by nr_triangles, or, when this does not handle it, they are written
- * as if there had been no marker. The state registers are written either way, so what follows finds them. Renderers
- * and captures without this ignore register 0x7F.
+ * With it on (DOTR_RENDERER=native, gs_nat) the game's two 2D primitive writers (ExSortPrim_Pipe, ExSortNode_Pipe:
+ * gen/rules.json mod_hooks "native") put a marker in front of the registers they send: A+D register 0x7F, its value
+ * NR_MARK | how many registers follow. The marker travels through the game's draw lists and the queues like everything
+ * else, so the order against the models stays the game's. Here (on the thread that processes the GS) the registers after a
+ * marker are taken together: the shape they describe is drawn by nr_triangles, or, when this does not handle it, they are
+ * written as if there had been no marker. The state registers are written either way, so what follows finds them. What
+ * comes without a marker (the library's clears) is taken a primitive at a time (gs_native_prim), and what cannot be drawn
+ * here the CPU renderer draws (gs_draw.c). The other renderers and captures ignore register 0x7F.
  *
- * Textures: decoded here from GS memory's CPU copy in plain C and kept by content (nr_tex_*). */
+ * Textures: decoded here from GS memory (gs_vram) in plain C and kept by content (nr_tex_*). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "gfx_internal.h"
 #include "gs_fast.h"
-#include "gpu/fast.h"
-#include "gpu/gs_gpu.h"
 #include "native.h"
 
 #define MAXREG 1024
@@ -26,19 +25,15 @@ static struct { u32 reg; u64 v; } q[MAXREG];
 static int nq, want;
 int gs_native_collecting;          /* registers are being collected: gs_write_reg hands them to gs_native_reg */
 
-enum { W_PRIM, W_FOG, W_TEST, W_BLEND, W_FRAME, W_TFX, W_TEXFMT, W_TEXMEM, W_TARGET, W_OTHER, W_N };
-static const char *const w_name[W_N] = { "primitive type", "fog", "tests", "blend", "frame format/mask", "texture function",
+enum { W_PRIM, W_TEST, W_BLEND, W_FRAME, W_TFX, W_TEXFMT, W_TEXMEM, W_TARGET, W_OTHER, W_N };
+static const char *const w_name[W_N] = { "primitive type", "tests", "blend", "frame format/mask", "texture function",
                                          "texture format", "texture drawn by the GPU", "target", "other" };
 static unsigned long long n_native, n_old[W_N];
 static int why;
-static unsigned n_back;            /* texture memory read back from the GPU */
-static u32 gs_gpu_fields;
 
 int gs_native_on(void)
 {
-    static int on = -1;
-    if (on < 0) on = getenv("DOTR_NATIVE") && getenv("DOTR_NATIVE")[0] == '1';
-    return on;
+    return gs_nat;
 }
 
 /* ---- textures ------------------------------------------------------------------------------------------------ */
@@ -119,19 +114,26 @@ static void palette(const fast_state *s, u32 n, int c16, u32 *pal)
 }
 
 /* box: the texels the shape uses (u0 v0 u1 v1, inclusive). A texture's declared size often reaches past its picture,
- * into memory holding something else: only these must be what the GPU has. must: no old path to go back to. */
-static nr_texture *texture(const fast_state *s, u64 tex0, const u32 *box, int must)
+ * into memory holding something else: only for these gs_vram must have what was drawn there last. */
+static nr_texture *texture(const fast_state *s, u64 tex0, const u32 *box)
 {
     /* what the last descriptors gave, good while none of its blocks is written (gs_block_gen) nor its palette changed */
-    static struct memo { u64 tex0, pal; u32 gen, clut, stale, ta, back_f; int back_n, nblk; u16 blk[MAXBLK]; nr_texture *t; nr_texkey k; } memo[256];
+    static struct memo { u64 tex0, pal; u32 gen, clut, own, ta; int nblk; u16 blk[MAXBLK]; nr_texture *t; nr_texkey k; } memo[256];
     static u32 *pix;
     struct memo *m;
     u32 pal[256], w = 1u << s->tw, h = 1u << s->th, x, y, n = 0, ta = s->ta0 | s->ta1 << 8 | s->aem << 16;
-    int c16 = s->cpsm == PSMCT16 || s->cpsm == PSMCT16S, i, j, k16 = s->tpsm == PSMCT16 || s->tpsm == PSMCT16S;
+    int c16 = s->cpsm == PSMCT16 || s->cpsm == PSMCT16S, i, k16 = s->tpsm == PSMCT16 || s->tpsm == PSMCT16S;
     u64 ph = 0, ch;
     nr_texkey k;
     nr_texture *t;
     hasher hs;
+    if (!s->tbw && !s->tbp) {           /* an effect drawn before it has a texture (TEX0 0): the PS2
+                                                              * would read the screen's corner pixels; black */
+        static const u32 black = 0x80000000u;
+        k.hash = 1; k.w = k.h = 1;
+        if (!(t = nr_tex_find(&k)) && !(t = nr_tex_make(&k, &black))) why = W_OTHER;
+        return t;
+    }
     if (s->tpsm == PSMT8) n = 256;
     else if (s->tpsm == PSMT4) n = 16;
     else if (s->tpsm != PSMCT32 && !k16) { why = W_TEXFMT; return NULL; }
@@ -139,28 +141,23 @@ static nr_texture *texture(const fast_state *s, u64 tex0, const u32 *box, int mu
     tex0 &= ~(7ull << 61);                                   /* CLD: how the palette is loaded, not what it is */
     m = &memo[(tex0 * 0x9E3779B97F4A7C15ull) >> 56];
     if (m->tex0 != tex0 || !m->nblk) {                       /* a new one here: the blocks it is in */
-        m->tex0 = tex0; m->t = NULL; m->back_n = 0; m->stale = m->clut = 0;
+        m->tex0 = tex0; m->t = NULL; m->own = m->clut = 0;
         m->nblk = gs_rect_blocklist(s->tpsm, s->tbp, s->tbw, 0, 0, w - 1, h - 1, 0, m->blk, MAXBLK);
         if (m->nblk <= 0) { m->nblk = 0; why = W_TEXFMT; return NULL; }
     }
-    if (!n || m->stale != gs_gpu_stale_gen()) {
+    if (m->own != nat_own_gen) {
         static u16 used[MAXBLK];
         int nu = gs_rect_blocklist(s->tpsm, s->tbp, s->tbw, box[0], box[1], box[2], box[3], 0, used, MAXBLK), old;
         if (nu <= 0) { why = W_TEXMEM; return NULL; }
-        /* Paletted: never drawn by the GPU, so what it drew about there since the upload is beside it (a sheet of
-         * pieces uploaded one by one, a declared size larger than the picture): unless nothing of it was uploaded. */
-        old = gs_gpu_cpu_behind(used, nu, 15, n != 0);
+        /* Paletted: never drawn, so what was drawn about there since the upload is beside it (a sheet of pieces uploaded
+         * one by one, a declared size larger than the picture): unless nothing of it was uploaded. */
+        old = nat_owned(used, nu);
         if (n ? old == nu : old) {
-            u32 lo = 16383, hi = 0;
-            if (gs_gpu_fields - m->back_f > 60) m->back_n = 0;
-            if (m->back_n >= 4 && !must) { why = W_TEXMEM; return NULL; }
-            if (m->back_n < 4) {   /* read back, which waits for the GPU; not for ever (what is drawn anew all the time) */
-                m->back_n++; m->back_f = gs_gpu_fields;
-                for (i = 0; i < nu; i++) { if (used[i] < lo) lo = used[i]; if (used[i] > hi) hi = used[i]; }
-                gs_gpu_sync_cpu(lo, hi);
-                n_back++;
-            }
-        } else if (!old) m->stale = gs_gpu_stale_gen();
+            if (getenv("DOTR_NATIVE_TRACE")) hw_log(2, "native: texture %u/%u psm %02x %ux%u wrap %d %d texels %u %u - %u %u wants %d of %d drawn blocks (into %u/%u psm %02x)",
+                                                    s->tbp, s->tbw, s->tpsm, w, h, s->wms, s->wmt, box[0], box[1], box[2], box[3], old, nu, s->fbp, s->fbw, s->fpsm);
+            nat_cpu_read(used, nu);
+        }
+        else if (!old && !nat_owned(m->blk, m->nblk)) m->own = nat_own_gen;
     }
     if (n) {                                                 /* the palette, as the CLUT has it */
         if (m->clut == gs_clut_gen && m->ta == ta) ph = m->pal;
@@ -211,12 +208,11 @@ static nr_texture *texture(const fast_state *s, u64 tex0, const u32 *box, int mu
 /* ---- the shape ----------------------------------------------------------------------------------------------- */
 
 /* The GS state as an nr_state; 0 with why set when the native renderer has no such thing */
-int gs_native_state_of(const fast_state *s, u64 tex0, float *uv, u32 *box, nr_state *o, int *from_target, int model)
+int gs_native_state_of(const fast_state *s, u64 tex0, float *uv, u32 *box, nr_state *o, int model)
 {
-    *from_target = 0;
+    int from_target = 0;
     memset(o, 0, sizeof *o);
     if (s->fge) {
-        if (!model) { why = W_FOG; return 0; }
         o->fog = 1; o->fog_rgb[0] = (float)s->fogr; o->fog_rgb[1] = (float)s->fogg; o->fog_rgb[2] = (float)s->fogb;
     }
     if (s->date || s->scanmsk >= 2 || (s->abe && s->pabe)) { why = W_TEST; return 0; }
@@ -239,6 +235,8 @@ int gs_native_state_of(const fast_state *s, u64 tex0, float *uv, u32 *box, nr_st
         else if (m == (0 | 2 << 2 | 0 << 4 | 1 << 6)) o->blend = NR_BLEND_ADD;     /* Cs * As + Cd */
         else if (m == (0 | 2 << 2 | 0 << 4 | 2 << 6)) o->blend = NR_BLEND_SCALE;   /* Cs * As */
         else if (m == (2 | 0 << 2 | 0 << 4 | 1 << 6)) o->blend = NR_BLEND_SUB;     /* Cd - Cs * As */
+        else if (m == (0 | 1 << 2 | 0 << 4 | 2 << 6)) o->blend = NR_BLEND_DIFF;    /* (Cs - Cd) * As */
+        else if (s->a == s->b && s->d == 0) o->blend = NR_BLEND_NONE;             /* nothing of it: Cs */
         else { why = W_BLEND; return 0; }
     }
     if (s->zte) {
@@ -247,7 +245,16 @@ int gs_native_state_of(const fast_state *s, u64 tex0, float *uv, u32 *box, nr_st
         o->depth = s->ztst >= 2 ? (s->ztst == 2 ? NR_DEPTH_GEQUAL : NR_DEPTH_GREATER) : o->depth_write ? NR_DEPTH_ALWAYS : NR_DEPTH_OFF;
     }
     if (s->tme) {
-        if (s->tfx > 1 || s->mxl) { why = W_TFX; return 0; }
+        fast_state big;
+        int none = !s->tbw && !s->tbp;       /* no texture assigned: texture() */
+        if (s->tfx > 1 || (s->mxl && s->mmin >= 2)) { why = W_TFX; return 0; }
+        if (!model && !none && ((s->wms == 2 && s->maxu >= 1 << s->tw) || (s->wmt == 2 && s->maxv >= 1 << s->th)) && s->maxu < 1024 && s->maxv < 1024) {
+            big = *s;                        /* clamped to a region reaching past the texture's size: one as large as that */
+            if (s->wms == 2) while (s->maxu >= 1 << big.tw) big.tw++;
+            if (s->wmt == 2) while (s->maxv >= 1 << big.th) big.th++;
+            tex0 = (tex0 & ~(0xFFull << 26)) | (u64)big.tw << 26 | (u64)big.th << 30;
+            s = &big;
+        }
         o->tex_func = s->tfx ? NR_TEX_DECAL : NR_TEX_MODULATE;
         o->tex_alpha = (int)s->tcc;
         o->linear = s->mmag;
@@ -257,17 +264,17 @@ int gs_native_state_of(const fast_state *s, u64 tex0, float *uv, u32 *box, nr_st
         o->tex_w = 1 << s->tw; o->tex_h = 1 << s->th;
         reach(uv[0], uv[2], o->tex_w, s->wms, s->minu, s->maxu, &box[0], &box[2]);
         reach(uv[1], uv[3], o->tex_h, s->wmt, s->minv, s->maxv, &box[1], &box[3]);
-        *from_target = gs_fast_native_source(s, box, NULL);
-        if (!*from_target) {
+        from_target = nat_source(s, box, o);
+        if (!from_target) {
             if (s->tpsm == PSMT8 || s->tpsm == PSMT4) {   /* a piece of a sheet: not the texel around it bilinear touches */
                 for (int i = 0; i < 2; i++) if (uv[i + 2] - uv[i] > 4) { uv[i] += 1.5f; uv[i + 2] -= 1.5f; }
                 reach(uv[0], uv[2], o->tex_w, s->wms, s->minu, s->maxu, &box[0], &box[2]);
                 reach(uv[1], uv[3], o->tex_h, s->wmt, s->minv, s->maxv, &box[1], &box[3]);
             }
-            if (!(o->tex = texture(s, tex0, box, model))) return 0;
+            if (!(o->tex = texture(s, tex0, box))) return 0;
         }
-        if (!*from_target && (s->wms == 2 && s->maxu >= 1 << s->tw) || (s->wmt == 2 && s->maxv >= 1 << s->th) ||
-            (s->wms == 3 && (s->minu | s->maxu) >= 1 << s->tw) || (s->wmt == 3 && (s->minv | s->maxv) >= 1 << s->th)) {
+        if (!from_target && !none && ((s->wms == 2 && s->maxu >= 1 << s->tw) || (s->wmt == 2 && s->maxv >= 1 << s->th) ||
+            (s->wms == 3 && (s->minu | s->maxu) >= 1 << s->tw) || (s->wmt == 3 && (s->minv | s->maxv) >= 1 << s->th))) {
             why = W_TFX; return 0;                                                  /* reaches past the texture */
         }
     }
@@ -326,25 +333,119 @@ static int line(nr_vertex *t, const nr_vertex *a, const nr_vertex *b, int smooth
     return m;
 }
 
+/* DOTR_NATIVE_DUMP=<from>-<to>: every shape drawn in those fields, one line each */
+static int dumping(void)
+{
+    static int on = -1, from, to;
+    if (on < 0) { const char *e = getenv("DOTR_NATIVE_DUMP"); on = e && sscanf(e, "%d-%d", &from, &to) == 2; }
+    return on && (int)hw_vblank_count() >= from && (int)hw_vblank_count() <= to;
+}
+
+/* the pixels a sprite's side covers, from the corners' places: those sampled from the lower on, up to before the upper */
+static void span(float a, float b, int *lo, int *hi)
+{
+    float l = a < b ? a : b, h = a < b ? b : a;
+    *lo = (int)ceilf(l); *hi = (int)ceilf(h);
+}
+
+static nr_vertex v[MAXREG];        /* the shape: its vertices, which of them complete a primitive, their depth values */
+static u8 kick[MAXREG];
+static u32 zi[MAXREG];
+
+/* n vertices of primitives of that type in state s: 1 drawn, 0 (why set) not handled */
+static int emit(const fast_state *s, u32 type, int n)
+{
+    static nr_vertex out[12 * MAXREG];
+    const gs_ctx *c = &gs.ctx[(gs.prim >> 9) & 1];
+    u32 box[4], zmax;
+    float zscale, uv[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
+    nr_state st;
+    nr_target tg;
+    nat_dest dst;
+    int i, m = 0, k, aa = (int)(gs.prim >> 7) & 1 && s->abe, plain, zplain, boxed = 0;
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (i = 0; i < n; i++) {
+        float q = v[i].q == 0 ? 1 : v[i].q, u = v[i].u / q, t = v[i].v / q;
+        if (u < uv[0]) uv[0] = u;
+        if (t < uv[1]) uv[1] = t;
+        if (u > uv[2]) uv[2] = u;
+        if (t > uv[3]) uv[3] = t;
+    }
+    if (!nat_begin(s, s->zte && (s->ztst >= 2 || !s->zmsk), &dst, &tg, &zscale, &zmax)) { why = W_TARGET; return 0; }
+    if (!gs_native_state_of(s, c->tex0, uv, box, &st, 0)) return 0;
+    if (dumping())
+        hw_log(2, "dump: type %u n %d frame %u/%u psm %02x z %u blend %d depth %d/%d atest %d tex %u/%u psm %02x %dx%d %s fn %d wrap %d %d uv %.1f %.1f - %.1f %.1f at %.1f %.1f - %.1f %.1f rgba %.0f %.0f %.0f %.0f",
+               type, n, s->fbp, s->fbw, s->fpsm, s->zbp, st.blend, st.depth, st.depth_write, st.alpha_test, s->tbp, s->tbw, s->tpsm, 1 << s->tw, 1 << s->th,
+               !s->tme ? "none" : st.image ? "image" : "memory", st.tex_func, st.wrap_u, st.wrap_v, uv[0], uv[1], uv[2], uv[3], v[0].x, v[0].y, v[n - 1].x, v[n - 1].y,
+               v[n - 1].r, v[n - 1].g, v[n - 1].b, v[n - 1].a);
+    if (st.x1 > tg.w) st.x1 = tg.w;
+    if (st.y1 > tg.h) st.y1 = tg.h;
+    if (st.x0 >= st.x1 || st.y0 >= st.y1) return 1;
+    /* sprites that replace what is under them (the game's clears): what was there is not needed */
+    plain = type == 6 && st.blend == NR_BLEND_NONE && !st.alpha_test && !st.keep_rgb && !st.keep_alpha && st.depth <= NR_DEPTH_ALWAYS;
+    zplain = type == 6 && st.depth == NR_DEPTH_ALWAYS && st.depth_write && !st.alpha_test;
+    for (i = 0; i < n; i++) v[i].z = (float)(zi[i] > zmax ? zmax : zi[i]) * zscale;
+    for (i = type == 0 ? 0 : type == 6 || type < 3 ? 1 : 2; i < n; i += type == 6 || type == 1 ? 2 : type == 3 ? 3 : 1) {
+        nr_vertex t[12];
+        if (!kick[i]) continue;
+        if (type == 0) k = point(t, &v[i]);
+        else if (type < 3) k = line(t, &v[i - 1], &v[i], s->iip, aa);
+        else if (type == 6) {                 /* a sprite: the second corner's colour and depth; q of each corner its own */
+            nr_vertex p = v[i - 1], e = v[i];
+            p.r = e.r; p.g = e.g; p.b = e.b; p.a = e.a; p.z = e.z; p.fog = e.fog;
+            p.u /= p.q == 0 ? 1 : p.q; p.v /= p.q == 0 ? 1 : p.q; e.u /= e.q == 0 ? 1 : e.q; e.v /= e.q == 0 ? 1 : e.q;
+            p.q = e.q = 1;
+            t[0] = p; t[1] = e; t[1].y = p.y; t[1].v = p.v; t[2] = p; t[2].y = e.y; t[2].v = e.v;
+            t[3] = t[1]; t[4] = e; t[5] = t[2];
+            k = 6;
+            if (plain || zplain) {
+                int x0, y0, x1, y1;
+                span(p.x, e.x, &x0, &x1); span(p.y, e.y, &y0, &y1);
+                if (x0 < st.x0) x0 = st.x0;
+                if (y0 < st.y0) y0 = st.y0;
+                if (x1 > st.x1) x1 = st.x1;
+                if (y1 > st.y1) y1 = st.y1;
+                if (x0 < x1 && y0 < y1) nat_draws(&dst, &st, x0, y0, x1, y1, plain, zplain);
+                boxed = 1;
+            }
+        } else {
+            t[0] = type == 5 ? v[0] : v[i - 2]; t[1] = v[i - 1]; t[2] = v[i];
+            if (!s->iip) for (k = 0; k < 2; k++) { t[k].r = t[2].r; t[k].g = t[2].g; t[k].b = t[2].b; t[k].a = t[2].a; }
+            k = 3;
+        }
+        memcpy(out + m, t, sizeof *t * (size_t)k);
+        m += k;
+        while (k--) {
+            if (t[k].x < bx0) bx0 = t[k].x;
+            if (t[k].x > bx1) bx1 = t[k].x;
+            if (t[k].y < by0) by0 = t[k].y;
+            if (t[k].y > by1) by1 = t[k].y;
+        }
+    }
+    if (!m) return 1;
+    if (!boxed) {
+        int x0 = bx0 < -1e6f ? 0 : (int)bx0 - 1, y0 = by0 < -1e6f ? 0 : (int)by0 - 1;
+        int x1 = bx1 > 1e6f ? tg.w : (int)bx1 + 2, y1 = by1 > 1e6f ? tg.h : (int)by1 + 2;
+        if (x0 < st.x0) x0 = st.x0;
+        if (y0 < st.y0) y0 = st.y0;
+        if (x1 > st.x1) x1 = st.x1;
+        if (y1 > st.y1) y1 = st.y1;
+        if (x0 >= x1 || y0 >= y1) return 1;
+        nat_draws(&dst, &st, x0, y0, x1, y1, 0, 0);
+    }
+    nr_triangles(&tg, &st, out, m);
+    return 1;
+}
+
 /* The vertices q[first..last) with the state as written: 1 drawn, 0 (why set) not handled */
 static int shape(int first, int last)
 {
-    static nr_vertex v[MAXREG], out[12 * MAXREG];
-    static u8 kick[MAXREG];
-    static u32 zi[MAXREG];
-    u32 box[4];
     const fast_state *s = gs_native_state();
-    u32 type = (u32)(gs.prim & 7);
     const gs_ctx *c = &gs.ctx[(gs.prim >> 9) & 1];
     s32 ox = (s32)(c->xyoffset & 0xFFFF), oy = (s32)((c->xyoffset >> 32) & 0xFFFF);
-    float zscale, tw, th;
-    u32 zmax, rgba = (u32)gs.rgbaq;
-    nr_state st;
-    nr_target tg;
-    float qf = 1, sf = 0, tf = 0, uf = 0, vf = 0;
-    int i, n = 0, m = 0, k, from_target, aa = (int)(gs.prim >> 7) & 1 && s && s->abe;
-    float uv[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
-    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    u32 type = (u32)(gs.prim & 7), rgba = (u32)gs.rgbaq;
+    float tw, th, qf = 1, sf = 0, tf = 0, uf = 0, vf = 0;
+    int i, n = 0;
     why = W_OTHER;
     if (!s) return 0;
     if (type > 6) { why = W_PRIM; return 0; }
@@ -361,6 +462,7 @@ static int shape(int first, int last)
             u32 z = (q[i].reg == 4 || q[i].reg == 0xC) ? b & 0xFFFFFF : b;
             w->x = (float)((s32)(a & 0xFFFF) - ox) / 16.0f; w->y = (float)((s32)(a >> 16) - oy) / 16.0f;
             zi[n] = z;
+            w->fog = (float)(q[i].reg == 4 || q[i].reg == 0xC ? b >> 24 : (u32)(gs.fog >> 56));
             w->r = (float)(rgba & 0xFF); w->g = (float)((rgba >> 8) & 0xFF); w->b = (float)((rgba >> 16) & 0xFF);
             w->a = (float)(rgba >> 24);
             if (s->fst) { w->u = uf; w->v = vf; w->q = 1; } else { w->u = sf * tw; w->v = tf * th; w->q = qf; }
@@ -368,53 +470,35 @@ static int shape(int first, int last)
         }
         }
     }
-    for (i = 0; i < n; i++) {
-        float q = v[i].q == 0 ? 1 : v[i].q, u = v[i].u / q, t = v[i].v / q;
-        if (u < uv[0]) uv[0] = u;
-        if (t < uv[1]) uv[1] = t;
-        if (u > uv[2]) uv[2] = u;
-        if (t > uv[3]) uv[3] = t;
-    }
-    if (!gs_native_state_of(s, c->tex0, uv, box, &st, &from_target, 0)) return 0;
-    if (!gs_fast_native_begin(s, st.depth != NR_DEPTH_OFF, &tg, &zscale, &zmax)) { why = W_TARGET; return 0; }
-    if (from_target && !gs_fast_native_source(s, box, &st)) { why = W_TEXMEM; return 0; }   /* (setting the target up dropped it) */
-    if (st.x1 > tg.w) st.x1 = tg.w;
-    if (st.y1 > tg.h) st.y1 = tg.h;
-    for (i = 0; i < n; i++) v[i].z = (float)(zi[i] > zmax ? zmax : zi[i]) * zscale;
-    for (i = type == 0 ? 0 : type == 6 || type < 3 ? 1 : 2; i < n; i += type == 6 || type == 1 ? 2 : type == 3 ? 3 : 1) {
-        nr_vertex t[12];
-        if (!kick[i]) continue;
-        if (type == 0) k = point(t, &v[i]);
-        else if (type < 3) k = line(t, &v[i - 1], &v[i], s->iip, aa);
-        else if (type == 6) {                 /* a sprite: the second corner's colour and depth; q of each corner its own */
-            nr_vertex p = v[i - 1], e = v[i];
-            p.r = e.r; p.g = e.g; p.b = e.b; p.a = e.a; p.z = e.z;
-            p.u /= p.q == 0 ? 1 : p.q; p.v /= p.q == 0 ? 1 : p.q; e.u /= e.q == 0 ? 1 : e.q; e.v /= e.q == 0 ? 1 : e.q;
-            p.q = e.q = 1;
-            t[0] = p; t[1] = e; t[1].y = p.y; t[1].v = p.v; t[2] = p; t[2].y = e.y; t[2].v = e.v;
-            t[3] = t[1]; t[4] = e; t[5] = t[2];
-            k = 6;
-        } else {
-            t[0] = type == 5 ? v[0] : v[i - 2]; t[1] = v[i - 1]; t[2] = v[i];
-            if (!s->iip) for (k = 0; k < 2; k++) { t[k].r = t[2].r; t[k].g = t[2].g; t[k].b = t[2].b; t[k].a = t[2].a; }
-            k = 3;
+    return emit(s, type, n);
+}
+
+static void note_old(void);
+static unsigned long long n_single;
+
+/* One primitive as gs_draw_prim has it (nothing marked it): 1 drawn, 0 the CPU renderer is to */
+int gs_native_prim(const gs_vertex *g)
+{
+    const fast_state *s = gs_native_state();
+    u32 type = (u32)(gs.prim & 7);
+    int i, n = type == 0 ? 1 : type < 3 || type == 6 ? 2 : 3;
+    why = W_OTHER;
+    if (type > 6) return 1;
+    if (s) {
+        for (i = 0; i < n; i++) {
+            nr_vertex *w = &v[i];
+            w->x = (float)g[i].x / 16.0f; w->y = (float)g[i].y / 16.0f;
+            w->r = g[i].r; w->g = g[i].g; w->b = g[i].b; w->a = g[i].a;
+            if (s->fst) { w->u = (float)g[i].u / 16.0f; w->v = (float)g[i].v / 16.0f; w->q = 1; }
+            else { w->u = g[i].s * (float)(1 << s->tw); w->v = g[i].t * (float)(1 << s->th); w->q = g[i].q; }
+            w->fog = g[i].f;
+            zi[i] = g[i].z; kick[i] = 1;
         }
-        memcpy(out + m, t, sizeof *t * (size_t)k);
-        m += k;
-        while (k--) {
-            if (t[k].x < bx0) bx0 = t[k].x;
-            if (t[k].x > bx1) bx1 = t[k].x;
-            if (t[k].y < by0) by0 = t[k].y;
-            if (t[k].y > by1) by1 = t[k].y;
-        }
+        if (emit(s, type < 3 || type == 6 ? type == 2 ? 1 : type : 3, n)) { n_single++; return 1; }
     }
-    if (m && st.x0 < st.x1 && st.y0 < st.y1) {
-        int x0 = (int)bx0 - 1, y0 = (int)by0 - 1, x1 = (int)bx1 + 2, y1 = (int)by1 + 2;
-        nr_triangles(&tg, &st, out, m);
-        gs_fast_native_mark(x0 > st.x0 ? x0 : st.x0, y0 > st.y0 ? y0 : st.y0, x1 < st.x1 ? x1 : st.x1,
-                            y1 < st.y1 ? y1 : st.y1, st.depth_write);
-    }
-    return 1;
+    n_old[why]++;
+    if (getenv("DOTR_NATIVE_STATS")) note_old();
+    return 0;
 }
 
 /* DOTR_NATIVE_STATS: each kind of state not handled, once */
@@ -428,9 +512,10 @@ static void note_old(void)
     for (i = 0; i < n; i++) if (seen[i] == k) return;
     if (n == 256) return;
     seen[n++] = k;
-    hw_log(2, "native: not handled (%s): prim %03llx test %05llx alpha %010llx tex0 %016llx frame %016llx zbuf %09llx", w_name[why],
+    hw_log(2, "native: not handled (%s): prim %03llx test %05llx alpha %010llx tex0 %016llx frame %016llx zbuf %09llx clamp %011llx tex1 %llx", w_name[why],
            (unsigned long long)gs.prim & 0x7FF, (unsigned long long)c->test, (unsigned long long)c->alpha,
-           (unsigned long long)c->tex0, (unsigned long long)c->frame, (unsigned long long)c->zbuf);
+           (unsigned long long)c->tex0, (unsigned long long)c->frame, (unsigned long long)c->zbuf, (unsigned long long)c->clamp,
+           (unsigned long long)c->tex1);
 }
 
 static void run(void)
@@ -440,10 +525,7 @@ static void run(void)
     for (last = first; last < nq && is_vertex_reg(q[last].reg); last++) ;
     done = first < last && shape(first, last);
     if (done) n_native++;
-    else {
-        if (first < last) { n_old[why]++; if (getenv("DOTR_NATIVE_STATS")) note_old(); }
-        for (i = first; i < last; i++) gs_write_reg(q[i].reg, q[i].v);
-    }
+    else for (i = first; i < last; i++) gs_write_reg(q[i].reg, q[i].v);      /* (a primitive at a time: gs_native_prim) */
     for (i = last; i < nq; i++) gs_write_reg(q[i].reg, q[i].v);
 }
 
@@ -479,17 +561,20 @@ void gs_native_field(void)
     static int every = -1, n;
     char b[400];
     int i, o = 0;
-    gs_gpu_fields++;
     if (every < 0) every = getenv("DOTR_NATIVE_STATS") ? atoi(getenv("DOTR_NATIVE_STATS")) : 0;
     if (every <= 0 || ++n % every || !gs_native_on()) return;
     b[0] = 0;
     for (i = 0; i < W_N; i++) if (n_old[i]) o += snprintf(b + o, sizeof b - (size_t)o, ", %llu %s", n_old[i], w_name[i]);
-    hw_log(2, "native: %llu shapes in %llu draws (%llu triangles), textures %llu made / %llu found, %u read back, %llu KB sent late; to the old path: %s",
-           n_native, nr_stats.draws, nr_stats.tris, nr_stats.tex_made, nr_stats.tex_found, n_back, gs_gpu_late_blocks / 4, o ? b + 2 : "none");
+    hw_log(2, "native: %llu shapes and %llu single primitives in %llu draws (%llu triangles), textures %llu made / %llu found, %llu MB; to the CPU renderer: %s",
+           n_native, n_single, nr_stats.draws, nr_stats.tris, nr_stats.tex_made, nr_stats.tex_found, nr_stats.tex_bytes >> 20, o ? b + 2 : "none");
+    hw_log(2, "native: memory: %u targets made, %u loads (%u blocks), %u read back (%u blocks; %u for another view, %u uploads beside), %u copies, %u CPU primitives",
+           nat_n.targets, nat_n.loads, nat_n.load_blocks, nat_n.stores, nat_n.store_blocks, nat_n.crossed, nat_n.part_uploads, nat_n.copies, nat_n.cpu_prims);
     if (n_model | n_model_not)
         hw_log(2, "native: %llu models (%llu triangles; %u with height fog, %u with a point light), %llu not drawn", n_model,
                nr_stats.model_tris, gs_native_methods[0], gs_native_methods[1], n_model_not);
     memset(gs_native_methods, 0, sizeof gs_native_methods);
+    memset(&nat_n, 0, sizeof nat_n);
     n_model = n_model_not = 0;
-    n_native = 0; n_back = 0; gs_gpu_late_blocks = 0; memset(n_old, 0, sizeof n_old); memset(&nr_stats, 0, sizeof nr_stats);
+    n_native = n_single = 0; memset(n_old, 0, sizeof n_old);
+    { unsigned long long kept = nr_stats.tex_bytes; memset(&nr_stats, 0, sizeof nr_stats); nr_stats.tex_bytes = kept; }
 }

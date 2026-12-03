@@ -13,6 +13,7 @@
 #include "gfx.h"
 #include "gs_fast.h"
 #include "gpu/gs_gpu.h"
+#include "native.h"
 
 #define CAP_MAGIC   "DOTRGCAP"
 #define CAP_VERSION 1u
@@ -55,6 +56,7 @@ static void snapshot(void)
 {
     gs_flush();
     if (gs_gpu_only) gs_gpu_read_mem(gs_vram);
+    nat_cpu_read_range(0, 16383);
     snapshot_state();
 }
 
@@ -127,7 +129,7 @@ int gfx_capture_now(const char *dir)
         rec_field = field_no;
         if (!gs_thread_sync_timeout(2000))
             hw_log(1, "capture: the GS worker did not finish in 2 s: GS state as it is");
-        if (gs_gpu_only && !gs_gpu_read_mem_timeout(gs_vram, 2000))
+        if ((gs_gpu_only && !gs_gpu_read_mem_timeout(gs_vram, 2000)) || (gs_nat && !nat_cpu_read_timeout(2000)))
             hw_log(1, "capture: the GPU did not answer in 2 s: GS state written from the CPU copy");
         snapshot_state();
         no_picture = 1;
@@ -230,6 +232,7 @@ int gfx_replay_capture(const char *path)
     gs_thread_sync();
     gs_invalidate_all();
     gs_gpu_load_mem();
+    nat_reset();
     vu1_micro_changed();
     replaying = 1;
     gs_in_dma++;

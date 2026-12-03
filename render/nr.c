@@ -4,13 +4,17 @@
 #include "nr.h"
 
 #define MAX_VERTS (3 * 8192)
-#define NTEX 512                 /* textures kept; the least recently used goes */
+#define NTEX 4096                        /* textures kept at most, */
+#define TEX_BYTES (128u << 20)           /* ... and how much they may take (more while the last frames use more) */
+#define NHASH 4096
 
-struct nr_texture { int used; nr_texkey key; void *obj; unsigned lru; };
+struct nr_texture { int used, next; nr_texkey key; void *obj; unsigned lru, frame; };
 
 static const nr_backend *be;
 static nr_texture tex[NTEX];
-static unsigned clock_;
+static int head[NHASH];                  /* chains by hash: index + 1 */
+static int hi_tex;                       /* textures from here on were never used */
+static unsigned clock_, frame_ = 2;
 static nr_vertex *vq;
 static int nv;
 static nr_target cur_t;
@@ -26,57 +30,77 @@ int nr_init(const nr_backend *b)
 }
 
 int nr_on(void) { return be != NULL; }
-int nr_pending(void) { return nv; }
+const nr_backend *nr_be(void) { return be; }
+void nr_frame(void) { frame_++; }
 
 void nr_shutdown(void)
 {
     int i;
     if (!be) return;
     nv = 0;
-    for (i = 0; i < NTEX; i++) if (tex[i].obj) be->tex_free(tex[i].obj);
-    memset(tex, 0, sizeof tex);
+    for (i = 0; i < hi_tex; i++) if (tex[i].obj) be->tex_free(tex[i].obj);
+    memset(tex, 0, sizeof tex); memset(head, 0, sizeof head);
+    hi_tex = 0; nr_stats.tex_bytes = 0;
     be->shutdown();
     be = NULL;
     free(vq); vq = NULL;
 }
 
+static void touch(nr_texture *t) { t->lru = ++clock_; t->frame = frame_; nr_stats.tex_found++; }
+
 nr_texture *nr_tex_find(const nr_texkey *k)
 {
     int i;
-    for (i = 0; i < NTEX; i++)
-        if (tex[i].used && tex[i].key.hash == k->hash && tex[i].key.w == k->w && tex[i].key.h == k->h) {
-            tex[i].lru = ++clock_;
-            nr_stats.tex_found++;
-            return &tex[i];
-        }
+    for (i = head[k->hash & (NHASH - 1)]; i; i = tex[i - 1].next) {
+        nr_texture *t = &tex[i - 1];
+        if (t->key.hash == k->hash && t->key.w == k->w && t->key.h == k->h) { touch(t); return t; }
+    }
     return NULL;
 }
 
 int nr_tex_same(nr_texture *t, const nr_texkey *k)
 {
     if (!t->used || t->key.hash != k->hash || t->key.w != k->w || t->key.h != k->h) return 0;
-    t->lru = ++clock_;
-    nr_stats.tex_found++;
+    touch(t);
     return 1;
+}
+
+static void drop(nr_texture *t)
+{
+    int *p = &head[t->key.hash & (NHASH - 1)];
+    while (*p != (int)(t - tex) + 1) p = &tex[*p - 1].next;
+    *p = t->next;
+    be->tex_free(t->obj);
+    nr_stats.tex_bytes -= (unsigned)t->key.w * (unsigned)t->key.h * 4u;
+    memset(t, 0, sizeof *t);
 }
 
 nr_texture *nr_tex_make(const nr_texkey *k, const uint32_t *rgba)
 {
-    nr_texture *t = NULL;
+    unsigned bytes = (unsigned)k->w * (unsigned)k->h * 4u;
+    nr_texture *t;
+    void *obj;
     int i;
     if (!be) return NULL;
-    for (i = 0; i < NTEX; i++) {
-        if (!tex[i].used) { t = &tex[i]; break; }
-        if (!t || tex[i].lru < t->lru) t = &tex[i];
+    for (;;) {                           /* room: the least recently used go, but none of this frame's or the last's */
+        nr_texture *old = NULL;
+        t = NULL;
+        for (i = 0; i < hi_tex; i++) {
+            if (!tex[i].used) { if (!t) t = &tex[i]; }
+            else if (!old || tex[i].lru < old->lru) old = &tex[i];
+        }
+        if (!t && hi_tex < NTEX) t = &tex[hi_tex];
+        if (!old || (t && (nr_stats.tex_bytes + bytes <= TEX_BYTES || old->frame + 1 >= frame_))) break;
+        nr_flush();                      /* the queue may still use it */
+        drop(old);
     }
-    if (t->used) {
-        nr_flush();              /* the queue may still use it */
-        be->tex_free(t->obj);
-        memset(t, 0, sizeof *t);
-    }
-    if (!(t->obj = be->tex_create(k->w, k->h, rgba))) return NULL;
-    t->used = 1; t->key = *k; t->lru = ++clock_;
-    nr_stats.tex_made++;
+    if (!t || !(obj = be->tex_create(k->w, k->h, rgba))) return NULL;
+    if (t == &tex[hi_tex]) hi_tex++;
+    t->obj = obj; t->used = 1; t->key = *k;
+    t->next = head[k->hash & (NHASH - 1)];
+    head[k->hash & (NHASH - 1)] = (int)(t - tex) + 1;
+    t->lru = ++clock_; t->frame = frame_;
+    nr_stats.tex_made++; nr_stats.tex_bytes += bytes;
     return t;
 }
 

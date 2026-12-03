@@ -26,7 +26,7 @@ typedef struct fast_state {
     u32 dimx_lo, dimx_hi;                       /* 4x4 dither matrix, 4 signed bits each, row-major */
     u32 tbp, tbw, tpsm, tw, th, tcc, tfx, cpsm, csa;
     int wms, wmt, minu, maxu, minv, maxv;
-    int mmag, min_lin, mxl, lcm, lodk;
+    int mmag, min_lin, mmin, mxl, lcm, lodk;
     u32 ta0, ta1, aem;
     u32 fogr, fogg, fogb;
 } fast_state;
@@ -46,17 +46,6 @@ int  gs_fast_tris(const fast_state *s, const gs_vertex *v, int nv, const u16 *id
 int  gs_fast_pix_begin(const fast_state *s, u32 tlo, u32 thi, int bx0, int by0, int bx1, int by1);
 void gs_fast_pix(int x, int y, int r, int g, int b, int a, u32 z, int f, float u, float v);
 void gs_fast_pix_end(void);
-
-/* the native renderer (native2d.c, render/nr.h) draws into the same targets: begin gives the one the state draws into
- * (0: it cannot, the caller takes the old path), mark says which pixels (exclusive ends) it drew */
-struct nr_target;
-int  gs_fast_native_begin(const fast_state *s, int depth, struct nr_target *t, float *zscale, u32 *zmax);
-struct nr_state;
-int  gs_fast_native_source(const fast_state *s, const u32 *box, struct nr_state *st);   /* the texture is a target: sampled directly */
-void gs_fast_native_mark(int x0, int y0, int x1, int y1, int depth_write);
-const fast_state *gs_native_state(void);    /* gs_draw.c */
-int  gs_native_on(void);                    /* native2d.c: DOTR_NATIVE=1 */
-int  gs_fast_holds_newer(const u16 *blk, int n);   /* a target holds pixels for those blocks GS memory lacks */
 
 void gs_fast_flush(void);                  /* issue the queued draws */
 

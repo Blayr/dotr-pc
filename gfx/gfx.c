@@ -8,6 +8,7 @@
 #include "gs_fast.h"
 #include "gpu/gs_gpu.h"
 #include "gpu/fast.h"
+#include "native.h"
 #include <string.h>
 
 static gfx_config cfg;
@@ -35,16 +36,23 @@ int gfx_init(const gfx_config *c)
     vif1_reset();
     vu1_reset();
     gs_par_init(0);
-    {   /* renderer=fast|accurate|exact (DOTR_RENDERER; the runtime sets it from DotR-PC.ini or --accurate): in a window
+    {   /* renderer=fast|native|accurate|exact (DOTR_RENDERER; the runtime sets it from DotR-PC.ini or --accurate): in a window
          * the fast GPU renderer draws unless told otherwise (fast: the GPU's own pipeline, gpu/fast.c, close to the GS
          * but not bit-exact; accurate, or its old name gpu: the GS's rules on the GPU, exact, much slower on most
          * GPUs but Nvidia's; exact: the CPU). Headless runs and tests use the exact renderer unless told. Without a
-         * GPU that can, the exact renderer draws. */
-        const char *r = getenv("DOTR_RENDERER");
+         * GPU that can, the exact renderer draws. native (or DOTR_NATIVE=1): the game's shapes and models drawn by
+         * ordinary GPU calls (docs/NATIVE_GFX.md); needs only Direct3D 10 hardware. */
+        const char *r = getenv("DOTR_RENDERER"), *nat = getenv("DOTR_NATIVE");
+        if (nat && nat[0] == '1') r = "native";
         int accurate = r && (!strcmp(r, "accurate") || !strcmp(r, "gpu"));
         int want_fast = r ? !strcmp(r, "fast") : !cfg.headless;
         int want_gpu = r ? (accurate || want_fast) : !cfg.headless;
-        if (want_gpu && gs_gpu_init()) {
+        if (r && !strcmp(r, "native")) {
+            if (nat_init()) hw_log(2, "gfx: the native renderer draws");
+            else { hw_log(1, "gfx: the native renderer could not start: no GPU with Direct3D 10 features"); want_gpu = want_fast = !cfg.headless; }
+        }
+        if (gs_nat) ;
+        else if (want_gpu && gs_gpu_init()) {
             gs_gpu_only = 1;
             gs_gpu_load_mem();
             if (want_fast && gs_fast_init()) hw_log(2, "gfx: the fast GPU renderer draws (the exact GPU path for what it cannot)");
@@ -54,10 +62,11 @@ int gfx_init(const gfx_config *c)
         }
     }
     if (gs_gpu_only) display_use_device(gs_gpu_d3d_device());
+    if (gs_nat) display_use_device(nat_device());
     {   /* the game with the GPU renderer: GIF/GS processing on a worker thread (gs_thread.c); DOTR_GS_THREAD=0 turns it
          * off; never with DOTR_VU1X_VERIFY (its lockstep check snapshots the GIF state on the game thread) */
         const char *t = getenv("DOTR_GS_THREAD");
-        if (cfg.gs_thread && gs_gpu_only && !(t && t[0] == '0') && !getenv("DOTR_VU1X_VERIFY")) gs_thread_start();
+        if (cfg.gs_thread && (gs_gpu_only || gs_nat) && !(t && t[0] == '0') && !getenv("DOTR_VU1X_VERIFY")) gs_thread_start();
         t = getenv("DOTR_VIF_THREAD");   /* VIF1 and VU1 on their own worker (vif_thread.c); =0 turns it off */
         if (gs_thread_on && !(t && t[0] == '0')) vif_thread_start();
     }
@@ -83,6 +92,8 @@ void gfx_shutdown(void)
     gs_thread_stop();
     gs_par_shutdown();
     gs_gpu_shutdown();
+    if (gs_nat && !cfg.headless) { display_close(); cfg.headless = 1; }
+    nat_shutdown();
     if (!cfg.headless) display_close();
     free(frame_rgba);
     frame_rgba = NULL;
@@ -101,7 +112,7 @@ int gfx_display_frame(const hw_u32 **rgba, int *w, int *h)
      * the same picture (the game draws at 30 fps, so every other field) */
     key[0] = gs.pmode; key[1] = gs.dispfb[0]; key[2] = gs.dispfb[1]; key[3] = gs.display[0]; key[4] = gs.display[1];
     key[5] = gs.smode2; key[6] = gs.bgcolor;
-    if (frame_ok && frame_gen == gs_write_gen && !memcmp(key, frame_key, sizeof key)) {
+    if (frame_ok && frame_gen == gs_write_gen + nat_draw_gen && !memcmp(key, frame_key, sizeof key)) {
         *rgba = frame_rgba; *w = frame_w; *h = frame_h;
         frame_reused++;
         return 1;
@@ -115,12 +126,15 @@ int gfx_display_frame(const hw_u32 **rgba, int *w, int *h)
         frame_rgba = (u32 *)malloc((size_t)frame_cap * 4);
         if (!frame_rgba) { frame_cap = 0; return 0; }
     }
-    if (gs_gpu_only) gs_gpu_readout(frame_rgba, fw, fh);
+    if (gs_nat) { if (!nat_picture_read(frame_rgba, fw, fh)) return 0; }
+    else if (gs_gpu_only) gs_gpu_readout(frame_rgba, fw, fh);
     else gs_display_read(frame_rgba, fw, fh);
     *rgba = frame_rgba; *w = fw; *h = fh;
-    frame_w = fw; frame_h = fh; frame_gen = gs_write_gen; memcpy(frame_key, key, sizeof key); frame_ok = 1;
+    frame_w = fw; frame_h = fh; frame_gen = gs_write_gen + nat_draw_gen; memcpy(frame_key, key, sizeof key); frame_ok = 1;
     return 1;
 }
+
+static void *gpu_picture(int w, int h) { return gs_nat ? nat_picture(w, h) : gs_gpu_picture(w, h); }
 
 /* The GPU renderer's picture straight to the window: read out on the GPU only when something changed (as
  * gfx_display_frame decides), then copied into the back buffer. */
@@ -138,7 +152,7 @@ void gfx_sync_catchup(unsigned done)
     u64 key[7];
     int fw, fh;
     void *t;
-    if (cfg.headless || !gs_gpu_only || movie_rgba || gfx_no_draw || !p_tex) return;
+    if (cfg.headless || !(gs_gpu_only || gs_nat) || movie_rgba || gfx_no_draw || !p_tex) return;
     if ((int)(p_gen - done) >= 0) return;   /* shown already, or a newer one */
     key[0] = gs.pmode; key[1] = gs.dispfb[0]; key[2] = gs.dispfb[1]; key[3] = gs.display[0]; key[4] = gs.display[1];
     key[5] = gs.smode2; key[6] = gs.bgcolor;
@@ -146,7 +160,7 @@ void gfx_sync_catchup(unsigned done)
     if (p_caught && done - p_gen < 2 && !memcmp(key, p_last, sizeof key)) return;
     gs_thread_hold();
     gs_flush();
-    if (gs_display_size(&fw, &fh) && (t = gs_gpu_picture(fw, fh)) != NULL) {
+    if (gs_display_size(&fw, &fh) && (t = gpu_picture(fw, fh)) != NULL) {
         p_tex = t; p_tw = fw; p_th = fh; p_gen = done; memcpy(p_last, key, sizeof key); p_fresh = 1; p_caught = 1;
         if (getenv("DOTR_PRESENT_TRACE")) hw_log(2, "present: sync read, frame end %u, dispfb %llx/%llx", done, (unsigned long long)key[1], (unsigned long long)key[2]);
     }
@@ -170,7 +184,7 @@ static void present_gpu(void)
      * Every 8 fields without a sync at all, read anyway (for anything that never syncs). */
     static unsigned fields_since, marks_seen, need;
     static u64 pend[7];
-    u32 now_gen = vif_thread_on ? gfx_shown_mark : gs_write_gen;
+    u32 now_gen = vif_thread_on ? gfx_shown_mark : gs_write_gen + nat_draw_gen;
     int reuse;
     if (vif_thread_on && gs_thread_marks() != marks_seen) { marks_seen = gs_thread_marks(); fields_since = 0; }
     if (p_fresh) {   /* gfx_sync_catchup read the displayed frame out since the last vblank */
@@ -198,7 +212,7 @@ static void present_gpu(void)
         tex = NULL;
         gs_flush();
         if (!gs_display_size(&fw, &fh)) return;
-        tex = gs_gpu_picture(fw, fh);
+        tex = gpu_picture(fw, fh);
         if (!tex) return;
         tw = fw; th = fh; gen = now_gen; memcpy(last, key, sizeof key); p_caught = 0;
         if (getenv("DOTR_PRESENT_TRACE")) hw_log(2, "present: vblank read, frame end %u (need %u), dispfb %llx/%llx", now_gen, need, (unsigned long long)key[1], (unsigned long long)key[2]);
@@ -370,12 +384,13 @@ static void vblank_inner(int field)
         if (watch >= 0 && watch < (long)GS_MEM_WORDS) {
             gs_flush();
             if (gs_gpu_only) gs_gpu_read_mem(gs_vram);
+            nat_cpu_read_range((u32)watch / 64, (u32)watch / 64);
             if (gs_vram[watch] != last) { hw_log(2, "watch: word %ld = %08x", watch, gs_vram[watch]); last = gs_vram[watch]; }
         }
     }
     timing_field();
     gs_census_field();
-    { void gs_native_field(void); gs_native_field(); }
+    gs_native_field();
     vu1_stats_field();
     capture_begin_frame();
     if (gs_gpu_on) gs_gpu_stats_field();
@@ -384,7 +399,7 @@ static void vblank_inner(int field)
         double t = display_now_ms();
         /* a field that was not drawn (fast-forward, runtime/threads.c) keeps the last picture on screen */
         if (!gfx_no_draw) {
-            if (gs_gpu_only && !movie_rgba) present_gpu();
+            if ((gs_gpu_only || gs_nat) && !movie_rgba) present_gpu();
             else if (gfx_display_frame(&img, &w, &h)) display_present(img, w, h);
         }
         speed_line(t, display_now_ms() - t);
